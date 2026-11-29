@@ -136,6 +136,17 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
     }
   }
 
+  bool _isAlreadyCheckedInError(dynamic msg) {
+    if (msg == null) return false;
+    final lower = msg.toString().toLowerCase();
+    return lower.contains('đã được check-in') ||
+        lower.contains('đã check-in') ||
+        lower.contains('đã được sử dụng') ||
+        lower.contains('already_checked_in') ||
+        lower.contains('already checked') ||
+        lower.contains('đã dùng');
+  }
+
   Future<void> _processTicketCode(String code) async {
     final cleanCode = code.trim();
     if (cleanCode.isEmpty || _isProcessing || _isCheckingIn) return;
@@ -160,6 +171,7 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
           verifyRes['ticket'] is TicketModel ? (verifyRes['ticket'] as TicketModel) : null;
 
       if (verifyRes['success'] == true && ticket != null) {
+        final isUsed = ticket.isUsed;
         setState(() {
           _isProcessing = false;
           _activeVerifyResult = verifyRes;
@@ -169,10 +181,21 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
           _justCheckedIn = false;
           _checkInError = null;
           _lastScanResult = {
-            'success': true,
-            'message': 'Đã tìm thấy vé ${ticket.ticketCode}',
+            'success': !isUsed,
+            'isWarning': isUsed,
+            'message': isUsed
+                ? 'Vé ${ticket.ticketCode} đã được check-in trước đó'
+                : 'Đã tìm thấy vé ${ticket.ticketCode}',
           };
         });
+
+        if (isUsed) {
+          _showWarningSnackBar(
+            ticket.formattedCheckInTime.isNotEmpty
+                ? 'Vé này đã được check-in vào lúc ${ticket.formattedCheckInTime}'
+                : 'Vé đã được check-in trước đó!',
+          );
+        }
       } else {
         final isExpired = verifyRes['requiresLogin'] == true;
         final rawMsg = verifyRes['raw_message']?.toString() ?? verifyRes['message']?.toString() ?? '';
@@ -182,6 +205,9 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                 rawMsg,
                 defaultMsg: 'Vé không tồn tại trong hệ thống hoặc mã QR không hợp lệ.',
               );
+        final isUsed = _isAlreadyCheckedInError(friendlyMsg) ||
+            _isAlreadyCheckedInError(rawMsg) ||
+            verifyRes['errorCode'] == 'ALREADY_CHECKED_IN';
         debugPrint('[QrScannerPage] verifyQr failed (status=${verifyRes['statusCode']}, code=${verifyRes['errorCode']}): $friendlyMsg');
 
         setState(() {
@@ -194,6 +220,7 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
           _checkInError = null;
           _lastScanResult = {
             'success': false,
+            'isWarning': isUsed,
             'message': friendlyMsg,
           };
         });
@@ -203,6 +230,8 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
             friendlyMsg.toLowerCase().contains('chưa đến giờ') ||
             rawMsg.toLowerCase().contains('chưa đến giờ')) {
           _showNotYetOpenDialog(friendlyMsg);
+        } else if (isUsed) {
+          _showWarningSnackBar(friendlyMsg);
         } else {
           _showErrorSnackBar(friendlyMsg, isExpired: isExpired);
         }
@@ -292,6 +321,9 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                 rawMsg,
                 defaultMsg: 'Check-in thất bại!',
               );
+        final isUsed = _isAlreadyCheckedInError(friendlyMsg) ||
+            _isAlreadyCheckedInError(rawMsg) ||
+            checkInRes['errorCode'] == 'ALREADY_CHECKED_IN';
         debugPrint(
           '[QrScannerPage] checkInByQr failed (status=${checkInRes['statusCode']}, code=${checkInRes['errorCode']}): $friendlyMsg',
         );
@@ -300,11 +332,22 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
           _checkInError = friendlyMsg;
           _lastScanResult = {
             'success': false,
+            'isWarning': isUsed,
             'message': friendlyMsg,
           };
+          if (isUsed && _activeTicket != null) {
+            _activeTicket = _activeTicket!.copyWith(
+              status: 'USED',
+              checkInStatus: 'CHECKED_IN',
+            );
+          }
         });
         if (isExpired) {
           _showErrorSnackBar(friendlyMsg, isExpired: true);
+        } else if (isUsed) {
+          _showWarningSnackBar(friendlyMsg);
+        } else {
+          _showErrorSnackBar(friendlyMsg, isExpired: false);
         }
       }
     } catch (e) {
@@ -314,6 +357,31 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
         _checkInError = 'Lỗi hệ thống: $e';
       });
     }
+  }
+
+  void _showWarningSnackBar(String friendlyMsg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                friendlyMsg,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+              ),
+            ),
+          ],
+        ),
+        backgroundColor: const Color(0xFFF59E0B),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        duration: const Duration(seconds: 4),
+      ),
+    );
   }
 
   void _showErrorSnackBar(String friendlyMsg, {required bool isExpired}) {
@@ -715,19 +783,24 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
     final verifyResult = _activeVerifyResult ?? {};
     final bool isVerified = verifyResult['success'] == true && current != null;
     final bool isAlreadyCheckedIn = current != null && (current.isUsed || _justCheckedIn);
+    final bool isUsedWarning = current != null && current.isUsed && !_justCheckedIn;
     final bool canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn;
 
-    final Color primaryColor = isAlreadyCheckedIn
-        ? (_justCheckedIn ? const Color(0xFF22C55E) : const Color(0xFF06B6D4))
-        : (canCheckIn
-            ? const Color(0xFF22C55E)
-            : (isVerified ? const Color(0xFFF59E0B) : AppColors.error));
+    final Color primaryColor = _justCheckedIn
+        ? const Color(0xFF22C55E)
+        : (isUsedWarning
+            ? const Color(0xFFF59E0B) // Amber yellow warning for already checked-in ticket (2nd scan)
+            : (canCheckIn
+                ? const Color(0xFF22C55E)
+                : (isVerified ? const Color(0xFFF59E0B) : AppColors.error)));
 
-    final Color bgColor = isAlreadyCheckedIn
-        ? (_justCheckedIn ? const Color(0xFF072118) : const Color(0xFF071F2C))
-        : (canCheckIn
-            ? const Color(0xFF072118)
-            : const Color(0xFF260D12));
+    final Color bgColor = _justCheckedIn
+        ? const Color(0xFF072118)
+        : (isUsedWarning
+            ? const Color(0xFF261D08) // Amber deep dark background
+            : (canCheckIn
+                ? const Color(0xFF072118)
+                : const Color(0xFF260D12)));
 
     final maxHeight = MediaQuery.of(context).size.height * 0.88;
 
@@ -776,11 +849,13 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                       border: Border.all(color: primaryColor, width: 1.5),
                     ),
                     child: Icon(
-                      isAlreadyCheckedIn
-                          ? (_justCheckedIn ? Icons.check_circle_rounded : Icons.verified_user_rounded)
-                          : (canCheckIn
-                              ? Icons.confirmation_number_outlined
-                              : (isVerified ? Icons.warning_amber_rounded : Icons.cancel_rounded)),
+                      _justCheckedIn
+                          ? Icons.check_circle_rounded
+                          : (isUsedWarning
+                              ? Icons.warning_amber_rounded
+                              : (canCheckIn
+                                  ? Icons.confirmation_number_outlined
+                                  : (isVerified ? Icons.warning_amber_rounded : Icons.cancel_rounded))),
                       color: primaryColor,
                       size: 20,
                     ),
@@ -791,11 +866,13 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isAlreadyCheckedIn
-                              ? (_justCheckedIn ? 'CHECK-IN THÀNH CÔNG!' : 'VÉ ĐÃ ĐƯỢC CHECK-IN!')
-                              : (canCheckIn
-                                  ? 'THÔNG TIN VÉ HỢP LỆ'
-                                  : (isVerified ? 'VÉ KHÔNG THỂ CHECK-IN' : 'XÁC THỰC THẤT BẠI!')),
+                          _justCheckedIn
+                              ? 'CHECK-IN THÀNH CÔNG!'
+                              : (isUsedWarning
+                                  ? 'ĐÃ CHECK-IN RỒI'
+                                  : (canCheckIn
+                                      ? 'THÔNG TIN VÉ HỢP LỆ'
+                                      : (isVerified ? 'VÉ KHÔNG THỂ CHECK-IN' : 'XÁC THỰC THẤT BẠI!'))),
                           style: TextStyle(
                             color: primaryColor,
                             fontSize: 14,
@@ -804,16 +881,21 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                           ),
                         ),
                         Text(
-                          isAlreadyCheckedIn
-                              ? (_justCheckedIn
-                                  ? 'Đã vào cổng thành công'
-                                  : 'Vé đã check-in trước đó')
-                              : (canCheckIn
-                                  ? 'Nhấn nút bên dưới để xác nhận vào cổng'
-                                  : (verifyResult['message'] ?? (current != null ? current.formattedStatus : 'Vé không hợp lệ!'))),
+                          _justCheckedIn
+                              ? 'Đã vào cổng thành công'
+                              : (isUsedWarning
+                                  ? (current.formattedCheckInTime.isNotEmpty
+                                      ? 'Vé đã check-in vào lúc ${current.formattedCheckInTime}'
+                                      : 'Vé đã được check-in trước đó')
+                                  : (canCheckIn
+                                      ? 'Nhấn nút bên dưới để xác nhận vào cổng'
+                                      : (verifyResult['message'] ?? (current != null ? current.formattedStatus : 'Vé không hợp lệ!')))),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                          style: TextStyle(
+                            color: isUsedWarning ? const Color(0xFFFFD580) : Colors.white70,
+                            fontSize: 11,
+                          ),
                         ),
                       ],
                     ),
@@ -967,25 +1049,35 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
 
               if (_checkInError != null) ...[
                 const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppColors.error.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.error),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.error_outline, color: AppColors.error, size: 14),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _checkInError!,
-                          style: const TextStyle(color: Colors.white, fontSize: 11),
-                        ),
+                Builder(
+                  builder: (context) {
+                    final isUsed = _isAlreadyCheckedInError(_checkInError);
+                    final color = isUsed ? const Color(0xFFF59E0B) : AppColors.error;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: color.withValues(alpha: 0.6)),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isUsed ? Icons.warning_amber_rounded : Icons.error_outline,
+                            color: color,
+                            size: 14,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _checkInError!,
+                              style: const TextStyle(color: Colors.white, fontSize: 11),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ],
 
@@ -1128,16 +1220,42 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                 child: Stack(
                   children: [
                     // Corner Borders
-                    Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: _isProcessing
-                              ? AppColors.primaryContainer
-                              : (hasActiveCard ? Colors.white30 : Colors.white.withValues(alpha: 0.5)),
-                          width: 2,
-                        ),
-                      ),
+                    Builder(
+                      builder: (context) {
+                        final current = _activeTicket;
+                        final isAlreadyCheckedIn = current != null && (current.isUsed || _justCheckedIn);
+                        final isUsedWarning = current != null && current.isUsed && !_justCheckedIn;
+                        final canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn;
+
+                        final Color frameColor = _isProcessing
+                            ? AppColors.primaryContainer
+                            : (hasActiveCard
+                                ? (_justCheckedIn
+                                    ? const Color(0xFF22C55E)
+                                    : (isUsedWarning
+                                        ? const Color(0xFFF59E0B)
+                                        : (canCheckIn ? const Color(0xFF22C55E) : AppColors.error)))
+                                : Colors.white.withValues(alpha: 0.5));
+
+                        return Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: frameColor,
+                              width: 2,
+                            ),
+                            boxShadow: hasActiveCard
+                                ? [
+                                    BoxShadow(
+                                      color: frameColor.withValues(alpha: 0.35),
+                                      blurRadius: 16,
+                                      spreadRadius: 2,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                        );
+                      },
                     ),
                     // Animated Scanning Laser Line
                     AnimatedBuilder(
@@ -1309,32 +1427,43 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                 if (_lastScanResult != null && !hasActiveCard)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: (_lastScanResult!['success'] == true ? const Color(0xFF22C55E) : AppColors.error).withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: _lastScanResult!['success'] == true ? const Color(0xFF22C55E) : AppColors.error,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _lastScanResult!['success'] == true ? Icons.check_circle : Icons.error_outline,
-                            color: _lastScanResult!['success'] == true ? const Color(0xFF22C55E) : AppColors.error,
-                            size: 14,
+                    child: Builder(
+                      builder: (context) {
+                        final isWarning = _lastScanResult!['isWarning'] == true ||
+                            _isAlreadyCheckedInError(_lastScanResult!['message']);
+                        final isSuccess = _lastScanResult!['success'] == true;
+                        final color = isSuccess
+                            ? const Color(0xFF22C55E)
+                            : (isWarning ? const Color(0xFFF59E0B) : AppColors.error);
+                        final icon = isSuccess
+                            ? Icons.check_circle
+                            : (isWarning ? Icons.warning_amber_rounded : Icons.error_outline);
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: color),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Kết quả: ${_lastScanResult!['message'] ?? ''}',
-                              softWrap: true,
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
-                            ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                icon,
+                                color: color,
+                                size: 14,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${isWarning ? 'Cảnh báo' : (isSuccess ? 'Kết quả' : 'Lỗi')}: ${_lastScanResult!['message'] ?? ''}',
+                                  softWrap: true,
+                                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   ),
               ],

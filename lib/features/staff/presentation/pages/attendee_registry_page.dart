@@ -311,12 +311,34 @@ class _AttendeeRegistryPageState extends State<AttendeeRegistryPage> {
       _showCheckInSuccessModal(updatedTicket);
     } else {
       final isExpired = res['requiresLogin'] == true;
+      final rawMsg = res['message']?.toString() ?? 'Không thể soát vé này!';
+      final isAlreadyCheckedIn = rawMsg.toLowerCase().contains('đã được check-in') ||
+          rawMsg.toLowerCase().contains('đã check-in') ||
+          rawMsg.toLowerCase().contains('đã được sử dụng') ||
+          rawMsg.toLowerCase().contains('already checked') ||
+          res['errorCode'] == 'ALREADY_CHECKED_IN';
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(res['message'] ?? 'Không thể soát vé này!'),
-          backgroundColor: AppColors.error,
+          content: Row(
+            children: [
+              Icon(
+                isAlreadyCheckedIn ? Icons.warning_amber_rounded : Icons.cancel_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  rawMsg,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: isAlreadyCheckedIn ? const Color(0xFFF59E0B) : AppColors.error,
           behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           duration: const Duration(seconds: 4),
           action: isExpired
               ? SnackBarAction(
@@ -513,10 +535,10 @@ class _AttendeeRegistryPageState extends State<AttendeeRegistryPage> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: isCheckedIn ? Colors.green.withValues(alpha: 0.15) : AppColors.primaryContainer.withValues(alpha: 0.15),
+                          color: isCheckedIn ? const Color(0xFFF59E0B).withValues(alpha: 0.15) : AppColors.primaryContainer.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: isCheckedIn ? Colors.greenAccent : AppColors.primaryContainer,
+                            color: isCheckedIn ? const Color(0xFFF59E0B) : AppColors.primaryContainer,
                             width: 1,
                           ),
                         ),
@@ -524,7 +546,7 @@ class _AttendeeRegistryPageState extends State<AttendeeRegistryPage> {
                           isCheckedIn ? 'ĐÃ CHECK-IN' : 'HỢP LỆ / CHƯA CHECK-IN',
                           softWrap: true,
                           style: TextStyle(
-                            color: isCheckedIn ? Colors.greenAccent : AppColors.primaryContainer,
+                            color: isCheckedIn ? const Color(0xFFF59E0B) : AppColors.primaryContainer,
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
                           ),

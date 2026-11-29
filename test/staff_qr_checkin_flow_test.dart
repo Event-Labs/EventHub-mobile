@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:eventhub_mobile/core/api/staff_service.dart';
 import 'package:eventhub_mobile/core/models/ticket_model.dart';
@@ -311,6 +312,20 @@ void main() {
       expect(normalized['total_tickets'], equals(9));
       expect(normalized['remaining'], equals(8));
       expect(normalized['checkin_start_time'], equals('2026-07-22T00:50:00.000Z'));
+    });
+
+    test('TicketModel statusColor uses warning amber (0xFFF59E0B) for USED tickets to match web UI', () {
+      final validTicket = TicketModel.fromJson({
+        'id': 'ticket-valid',
+        'status': 'VALID',
+      });
+      final usedTicket = TicketModel.fromJson({
+        'id': 'ticket-used',
+        'status': 'USED',
+      });
+
+      expect(validTicket.statusColor, equals(const Color(0xFF22C55E)));
+      expect(usedTicket.statusColor, equals(const Color(0xFFF59E0B)));
     });
   });
 }
