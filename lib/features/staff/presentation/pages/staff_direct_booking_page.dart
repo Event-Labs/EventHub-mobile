@@ -693,6 +693,18 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
       return;
     }
 
+    final email = _buyerEmailController.text.trim();
+    final emailRegex = RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$');
+    if (email.isEmpty || !emailRegex.hasMatch(email)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng nhập email hợp lệ để nhận vé điện tử (VD: khachhang@gmail.com).'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
 
     final items = <Map<String, dynamic>>[];
@@ -1056,7 +1068,7 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
                         const SizedBox(height: 24),
                         // Step 2: Select Ticket Types & Seats / Layout Map
                         _buildSectionHeader(
-                          _hasSeatMap ? '2. SƠ ĐỒ CHỌN GHẾ NGỒI' : '2. SƠ ĐỒ SỰ KIỆN & CHỌN VÉ',
+                          _hasSeatMap ? '2. SƠ ĐỒ CHỌN GHẾ NGỒI' : '2. CHỌN SỐ LƯỢNG VÉ',
                         ),
                         const SizedBox(height: 8),
                         _buildTicketTypesList(),
@@ -1188,16 +1200,6 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
           ),
           child: Row(
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppColors.primaryContainer.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(Icons.stadium, color: AppColors.primaryContainer, size: 24),
-              ),
-              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1772,315 +1774,6 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
     );
   }
 
-  Widget _buildEventLayoutMap(List<Map<String, dynamic>> ticketTypes) {
-    final bgImageUrl = _seatMapData?['background_image_url'] ??
-        _seatMapData?['seat_map']?['background_image_url'] ??
-        _selectedEvent?['layout_image_url'] ??
-        _selectedEvent?['layout_map_url'];
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0C1446),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF06B6D4).withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF06B6D4).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(Icons.map_outlined, color: Color(0xFF06B6D4), size: 18),
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'SƠ ĐỒ MẶT BẰNG SỰ KIỆN',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Sự kiện vé tự do (không đánh số ghế). Sơ đồ vị trí sân khấu & phân khu khán giả.',
-                      style: TextStyle(color: AppColors.secondary, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // If there is a layout map background image, show it
-          if (bgImageUrl != null && bgImageUrl.toString().isNotEmpty) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.network(
-                bgImageUrl.toString(),
-                width: double.infinity,
-                height: 180,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // Schematic Arena Layout Map
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: const Color(0xFF080E22),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-            ),
-            child: Column(
-              children: [
-                // 1. Stage Box
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF1E3A8A), Color(0xFF2563EB), Color(0xFF1E3A8A)],
-                    ),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFF60A5FA), width: 1.5),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF3B82F6).withValues(alpha: 0.4),
-                        blurRadius: 12,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: const Column(
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.mic, color: Colors.white, size: 14),
-                          SizedBox(width: 8),
-                          Text(
-                            'SÂN KHẤU CHÍNH / MAIN STAGE',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 12,
-                              letterSpacing: 1.5,
-                            ),
-                          ),
-                          SizedBox(width: 8),
-                          Icon(Icons.speaker, color: Colors.white, size: 14),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 8),
-                // Light beam visual
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    Icon(Icons.arrow_downward, color: const Color(0xFF60A5FA).withValues(alpha: 0.4), size: 14),
-                    Icon(Icons.arrow_downward, color: const Color(0xFF60A5FA).withValues(alpha: 0.4), size: 14),
-                    Icon(Icons.arrow_downward, color: const Color(0xFF60A5FA).withValues(alpha: 0.4), size: 14),
-                  ],
-                ),
-                const SizedBox(height: 8),
-
-                // 2. Audience / Standing Zones
-                if (ticketTypes.isNotEmpty) ...[
-                  ...ticketTypes.map((t) {
-                    final tId = t['id']?.toString() ?? '';
-                    final tName = t['name']?.toString() ?? 'Khu vực tự do';
-                    final price = double.tryParse(t['price']?.toString() ?? '0') ?? 0;
-                    final qty = _selectedQuantities[tId] ?? 0;
-                    final isSelected = qty > 0;
-                    final remaining = t['remaining_quantity'] ?? t['available_quantity'] ?? 99;
-
-                    final palette = [
-                      const Color(0xFFF59E0B),
-                      const Color(0xFF3B82F6),
-                      const Color(0xFF10B981),
-                      const Color(0xFFA855F7),
-                      const Color(0xFFEC4899),
-                    ];
-                    final idx = ticketTypes.indexOf(t);
-                    final zoneColor = palette[idx % palette.length];
-
-                    return Container(
-                      width: double.infinity,
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? zoneColor.withValues(alpha: 0.18)
-                            : const Color(0xFF101932),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isSelected ? zoneColor : zoneColor.withValues(alpha: 0.4),
-                          width: isSelected ? 1.5 : 1.0,
-                        ),
-                        boxShadow: isSelected
-                            ? [
-                                BoxShadow(
-                                  color: zoneColor.withValues(alpha: 0.25),
-                                  blurRadius: 8,
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                              color: zoneColor,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'KHU VỰC: $tName',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Giá vé: ${_currencyFormat.format(price)} • Còn $remaining vé',
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.7),
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (isSelected)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: zoneColor.withValues(alpha: 0.3),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                'Đang chọn $qty vé',
-                                style: TextStyle(
-                                  color: zoneColor,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    );
-                  }),
-                ] else ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 24),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF101932),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF3B82F6).withValues(alpha: 0.3)),
-                    ),
-                    child: const Center(
-                      child: Text(
-                        'KHU VỰC ĐỨNG TỰ DO (GENERAL ADMISSION)',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-
-                const SizedBox(height: 12),
-
-                // 3. Technical booth & Gates
-                Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF101932),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: Colors.white12),
-                        ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.tune, color: Color(0xFF94A3B8), size: 12),
-                            SizedBox(width: 4),
-                            Text(
-                              'KHU KỸ THUẬT FOH',
-                              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF22C55E).withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0xFF22C55E).withValues(alpha: 0.3)),
-                        ),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.door_front_door_outlined, color: Color(0xFF22C55E), size: 12),
-                            SizedBox(width: 4),
-                            Text(
-                              'CỔNG VÀO / SOÁT VÉ',
-                              style: TextStyle(color: Color(0xFF22C55E), fontSize: 10, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildTicketTypesList() {
     final ticketTypes = _getCurrentTicketTypes();
 
@@ -2261,20 +1954,10 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
       );
     }
 
-    // 2. Unseated Event Flow: Event Layout Map + Quantity Steppers
+    // 2. Unseated Event Flow: Quantity Steppers
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // SƠ ĐỒ SỰ KIỆN
-        _buildEventLayoutMap(ticketTypes),
-
-        const SizedBox(height: 8),
-        const Text(
-          'Chọn số lượng vé:',
-          style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 8),
-
         ...ticketTypes.map((tt) {
           final id = tt['id']?.toString() ?? '';
           final name = tt['name']?.toString() ?? 'Loại vé';
@@ -2376,17 +2059,19 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
         children: [
           _buildTextField(
             controller: _buyerNameController,
-            label: 'Họ và tên người mua (*)',
+            label: 'Họ và tên người mua *',
             hint: 'Nguyễn Văn A',
             icon: Icons.person,
+            isRequired: true,
             validator: (val) => val == null || val.trim().isEmpty ? 'Vui lòng nhập tên người mua' : null,
           ),
           const SizedBox(height: 12),
           _buildTextField(
             controller: _buyerPhoneController,
-            label: 'Số điện thoại liên hệ (*)',
+            label: 'Số điện thoại liên hệ *',
             hint: '0901234567',
             icon: Icons.phone,
+            isRequired: true,
             keyboardType: TextInputType.phone,
             validator: (val) {
               if (val == null || val.trim().isEmpty) return 'Vui lòng nhập số điện thoại';
@@ -2398,10 +2083,18 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
           const SizedBox(height: 12),
           _buildTextField(
             controller: _buyerEmailController,
-            label: 'Email nhận vé điện tử (Tùy chọn)',
+            label: 'Email nhận vé điện tử *',
             hint: 'khachhang@gmail.com',
             icon: Icons.email,
+            isRequired: true,
             keyboardType: TextInputType.emailAddress,
+            validator: (val) {
+              if (val == null || val.trim().isEmpty) return 'Vui lòng nhập email nhận vé';
+              final clean = val.trim();
+              final emailRegex = RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$');
+              if (!emailRegex.hasMatch(clean)) return 'Email không đúng định dạng (VD: khachhang@gmail.com)';
+              return null;
+            },
           ),
           const SizedBox(height: 12),
           _buildTextField(
@@ -2409,6 +2102,7 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
             label: 'Ghi chú nội bộ quầy bán',
             hint: 'Ví dụ: Đã thu tiền mặt, khách đoàn, ...',
             icon: Icons.notes,
+            isRequired: false,
           ),
         ],
       ),
@@ -2420,13 +2114,35 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
     required String label,
     required String hint,
     required IconData icon,
+    bool isRequired = false,
     TextInputType keyboardType = TextInputType.text,
     String? Function(String?)? validator,
   }) {
+    final hasAsterisk = isRequired || label.contains('(*)') || label.contains('*');
+    final baseLabel = label.replaceAll('(*)', '').replaceAll('*', '').trim();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(color: AppColors.secondary, fontSize: 12, fontWeight: FontWeight.bold)),
+        Text.rich(
+          TextSpan(
+            text: baseLabel,
+            style: const TextStyle(color: AppColors.secondary, fontSize: 12, fontWeight: FontWeight.bold),
+            children: [
+              if (hasAsterisk) ...[
+                const TextSpan(text: ' '),
+                const TextSpan(
+                  text: '*',
+                  style: TextStyle(
+                    color: Color(0xFFEF4444),
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
         const SizedBox(height: 6),
         Container(
           decoration: BoxDecoration(
@@ -2525,35 +2241,42 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
       child: Column(
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Flexible(
-                flex: 2,
-                child: Text('Tổng số lượng vé:', style: TextStyle(color: AppColors.secondary, fontSize: 13), softWrap: true),
+              const Text(
+                'Tổng số lượng vé:',
+                style: TextStyle(color: AppColors.secondary, fontSize: 13),
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 3,
-                child: Text('$_totalTicketsCount vé', textAlign: TextAlign.end, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14), softWrap: true),
+                child: Text(
+                  '$_totalTicketsCount vé',
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Flexible(
-                flex: 2,
-                child: Text('Phương thức thanh toán:', style: TextStyle(color: AppColors.secondary, fontSize: 13), softWrap: true),
+              const Text(
+                'Phương thức thanh toán:',
+                style: TextStyle(color: AppColors.secondary, fontSize: 13),
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 3,
                 child: Text(
                   _paymentMethod == 'cash' ? 'Tiền mặt' : 'Chuyển khoản',
                   textAlign: TextAlign.end,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                  softWrap: true,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
                 ),
               ),
             ],
@@ -2563,13 +2286,16 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              const Flexible(
-                flex: 2,
-                child: Text('TỔNG THANH TOÁN:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14), softWrap: true),
+              const Text(
+                'TỔNG THANH TOÁN:',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 3,
                 child: Text(
                   _currencyFormat.format(_totalPrice),
                   textAlign: TextAlign.end,
@@ -2579,7 +2305,6 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
                     fontSize: 20,
                     letterSpacing: 0.5,
                   ),
-                  softWrap: true,
                 ),
               ),
             ],
@@ -2606,31 +2331,18 @@ class _StaffDirectBookingPageState extends State<StaffDirectBookingPage> {
                 ),
                 child: _isSubmitting
                     ? const CircularProgressIndicator(color: Color(0xFF0D1B2A))
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            _paymentMethod == 'bank_transfer' ? Icons.qr_code_2 : Icons.point_of_sale,
-                            size: 20,
-                            color: const Color(0xFF0D1B2A),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              _paymentMethod == 'bank_transfer'
-                                  ? 'TẠO MÃ THANH TOÁN (PAYOS)'
-                                  : 'XÁC NHẬN BÁN VÉ TẠI QUẦY',
-                              textAlign: TextAlign.center,
-                              softWrap: true,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 0.3,
-                                color: Color(0xFF0D1B2A),
-                              ),
-                            ),
-                          ),
-                        ],
+                    : Text(
+                        _paymentMethod == 'bank_transfer'
+                            ? 'TẠO MÃ THANH TOÁN (PAYOS)'
+                            : 'XÁC NHẬN BÁN VÉ TẠI QUẦY',
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.3,
+                          color: Color(0xFF0D1B2A),
+                        ),
                       ),
               ),
             ),
