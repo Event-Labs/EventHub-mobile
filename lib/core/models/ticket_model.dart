@@ -66,9 +66,21 @@ class TicketModel {
   final String? buyerName;
   final String? buyerEmail;
   final String? buyerPhone;
+  final String? orderId;
   final String? orderCode;
+  final String? orderStatus;
+  final String? orderCreatedAt;
+  final double? orderSubtotal;
+  final double? orderDiscountAmount;
+  final double? orderTotalAmount;
+  final String? paymentStatus;
+  final String? paidAt;
+  final String? createdAt;
+  final String? ticketSource;
+  final String? eventStatus;
   final double? price;
   final double? originalPrice;
+  final double? discountAllocated;
   final String? checkInTime;
   final String? checkinMethod;
   final String? checkedInByName;
@@ -103,9 +115,21 @@ class TicketModel {
     this.buyerName,
     this.buyerEmail,
     this.buyerPhone,
+    this.orderId,
     this.orderCode,
+    this.orderStatus,
+    this.orderCreatedAt,
+    this.orderSubtotal,
+    this.orderDiscountAmount,
+    this.orderTotalAmount,
+    this.paymentStatus,
+    this.paidAt,
+    this.createdAt,
+    this.ticketSource,
+    this.eventStatus,
     this.price,
     this.originalPrice,
+    this.discountAllocated,
     this.checkInTime,
     this.checkinMethod,
     this.checkedInByName,
@@ -156,6 +180,8 @@ class TicketModel {
         json['buyer'] is Map ? Map<String, dynamic>.from(json['buyer'] as Map) : null;
     final Map<String, dynamic>? order =
         json['order'] is Map ? Map<String, dynamic>.from(json['order'] as Map) : null;
+    final Map<String, dynamic>? payment =
+        json['payment'] is Map ? Map<String, dynamic>.from(json['payment'] as Map) : null;
     final Map<String, dynamic>? checkedInBy =
         json['checked_in_by'] is Map ? Map<String, dynamic>.from(json['checked_in_by'] as Map) : null;
 
@@ -187,18 +213,32 @@ class TicketModel {
     }
     seatLabel ??= _nonEmptyString(json['seat_name']) ?? 'Khu vực tự do (GA)';
 
-    // Actual price vs unit price
-    double? actualPrice = rawPrice;
+    // Actual price vs unit price (align with backend buildTicketPayload + Web TicketDetailPage)
+    double? actualPrice;
+    if (json['payable_price'] != null) {
+      actualPrice = double.tryParse(json['payable_price'].toString());
+    }
+    if (json['original_price'] != null) {
+      rawPrice ??= double.tryParse(json['original_price'].toString());
+    }
     if (json['order_item'] is Map) {
-      if (json['order_item']['actual_price'] != null) {
+      if (actualPrice == null && json['order_item']['actual_price'] != null) {
         actualPrice = double.tryParse(json['order_item']['actual_price'].toString());
       }
+      if (actualPrice == null && json['order_item']['final_price'] != null) {
+        actualPrice = double.tryParse(json['order_item']['final_price'].toString());
+      }
       if (json['order_item']['unit_price'] != null) {
-        rawPrice = double.tryParse(json['order_item']['unit_price'].toString());
+        rawPrice ??= double.tryParse(json['order_item']['unit_price'].toString());
       }
     }
-    actualPrice ??= json['price'] != null ? double.tryParse(json['price'].toString()) : 0.0;
+    actualPrice ??= rawPrice ?? (json['price'] != null ? double.tryParse(json['price'].toString()) : 0.0);
     rawPrice ??= actualPrice;
+    final double? discountAlloc = json['discount_allocated'] != null
+        ? double.tryParse(json['discount_allocated'].toString())
+        : (json['order_item'] is Map && json['order_item']['discount_amount'] != null
+            ? double.tryParse(json['order_item']['discount_amount'].toString())
+            : null);
 
     final code = _nonEmptyString(json['ticket_code']) ??
         _nonEmptyString(json['ticketCode']) ??
@@ -206,8 +246,27 @@ class TicketModel {
         'TICK-0000';
     final qr = _nonEmptyString(json['qr_code']) ?? _nonEmptyString(json['qrCode']) ?? code;
 
-    // Order code
+    // Order fields
+    final orderIdStr = _nonEmptyString(order?['id']) ?? _nonEmptyString(json['order_id']);
     final orderCodeStr = _nonEmptyString(json['order_code']) ?? _nonEmptyString(order?['order_code']);
+    final orderStatusStr = _nonEmptyString(order?['status'])?.toUpperCase() ?? _nonEmptyString(json['order_status'])?.toUpperCase();
+    final orderCreatedAtStr = _nonEmptyString(order?['created_at']) ?? _nonEmptyString(json['order_created_at']);
+    final createdAtStr = _nonEmptyString(json['created_at']) ?? _nonEmptyString(json['createdAt']);
+    final orderSubtotalVal = order?['subtotal'] != null ? double.tryParse(order!['subtotal'].toString()) : null;
+    final orderDiscountVal = order?['discount_amount'] != null ? double.tryParse(order!['discount_amount'].toString()) : null;
+    final orderTotalVal = order?['total_amount'] != null ? double.tryParse(order!['total_amount'].toString()) : null;
+
+    // Refund policy snapshot takes priority over event policy (matching Web)
+    Map<String, dynamic>? parsedRefundPolicy;
+    final rawPolicy = json['refund_policy_snapshot'] ?? evt?['refund_policy'];
+    if (rawPolicy is Map) {
+      parsedRefundPolicy = Map<String, dynamic>.from(rawPolicy);
+    } else if (rawPolicy is String && rawPolicy.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawPolicy);
+        if (decoded is Map) parsedRefundPolicy = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
 
     final rawAttName = _nonEmptyString(json['raw_attendee_name']);
     final rawAttEmail = _nonEmptyString(json['raw_attendee_email']);
@@ -273,26 +332,86 @@ class TicketModel {
       buyerName: bName,
       buyerEmail: bEmail,
       buyerPhone: bPhone,
+      orderId: orderIdStr,
       orderCode: orderCodeStr,
+      orderStatus: orderStatusStr,
+      orderCreatedAt: orderCreatedAtStr,
+      orderSubtotal: orderSubtotalVal,
+      orderDiscountAmount: orderDiscountVal,
+      orderTotalAmount: orderTotalVal,
+      paymentStatus: _nonEmptyString(payment?['status'])?.toUpperCase(),
+      paidAt: _nonEmptyString(payment?['paid_at']),
+      createdAt: createdAtStr,
+      ticketSource: _nonEmptyString(json['ticket_source'])?.toUpperCase(),
+      eventStatus: _nonEmptyString(evt?['status'])?.toUpperCase(),
       price: actualPrice,
       originalPrice: rawPrice,
+      discountAllocated: discountAlloc,
       checkInTime: _nonEmptyString(json['checked_in_at']) ?? _nonEmptyString(json['check_in_time']),
       checkinMethod: _nonEmptyString(json['checkin_method']),
       checkedInByName: _nonEmptyString(checkedInBy?['name']) ?? _nonEmptyString(checkedInBy?['full_name']) ?? _nonEmptyString(json['checked_in_by_name']),
       checkedInByEmail: _nonEmptyString(checkedInBy?['email']) ?? _nonEmptyString(json['checked_in_by_email']),
       venue: venueModel,
-      refundPolicy: evt?['refund_policy'] is Map ? evt!['refund_policy'] : null,
+      refundPolicy: parsedRefundPolicy,
     );
   }
 
-  // Status checks aligning with backend
+  // Status checks aligning with backend & Web
   bool get isUsed => status == 'USED' || checkInStatus == 'CHECKED_IN' || (checkInTime != null && checkInTime!.trim().isNotEmpty);
   bool get isExpired => status == 'EXPIRED';
-  bool get isRefundPending => status == 'REFUND_PENDING' || status == 'REFUND_REQUESTED';
-  bool get isRefundRequested => isRefundPending;
-  bool get isRefunded => status == 'REFUNDED';
+  bool get isRefunded => status == 'REFUNDED' || orderStatus == 'REFUNDED';
   bool get isCancelled => status == 'CANCELLED';
-  bool get isValid => (status == 'VALID' || status == 'AVAILABLE' || status == 'ACTIVE') && !isUsed && !isExpired && !isRefundPending && !isRefunded && !isCancelled;
+  bool get isRefundPending =>
+      !isRefunded &&
+      !isCancelled &&
+      (status == 'REFUND_PENDING' ||
+          status == 'REFUND_REQUESTED' ||
+          status == 'REFUND_PROCESSING' ||
+          eventStatus == 'CANCELLED');
+  bool get isRefundRequested => isRefundPending;
+  bool get isValid =>
+      (status == 'VALID' || status == 'AVAILABLE' || status == 'ACTIVE') &&
+      !isUsed &&
+      !isExpired &&
+      !isRefundPending &&
+      !isRefunded &&
+      !isCancelled;
+
+  // Web-aligned refund & free-ticket eligibility
+  bool get isZeroAmountOrFree =>
+      orderStatus == 'CONFIRMED' ||
+      (orderTotalAmount != null && orderTotalAmount == 0) ||
+      ticketSource == 'FREE' ||
+      ticketSource == 'FULLY_DISCOUNTED' ||
+      ticketSource == 'COMPLIMENTARY' ||
+      (price != null && price == 0);
+
+  bool get isFreeOrDiscounted =>
+      orderStatus == 'CONFIRMED' &&
+      (ticketSource == 'FREE' || ticketSource == 'FULLY_DISCOUNTED');
+
+  bool get isOrderPaid =>
+      orderStatus == 'PAID' ||
+      orderStatus == 'CONFIRMED' ||
+      orderStatus == 'REFUND_REQUESTED' ||
+      (paidAt != null && paidAt!.isNotEmpty) ||
+      paymentStatus == 'PAID' ||
+      (orderStatus == null && !isZeroAmountOrFree);
+
+  bool get isRefundAllowedByPolicy =>
+      refundPolicy != null &&
+      (refundPolicy!['allow_refund'] == true || refundPolicy!['allow_refunds'] == true);
+
+  bool get isMoreThan2HoursBeforeSession {
+    if (sessionTime == null) return false;
+    final start = DateTime.tryParse(sessionTime!);
+    if (start == null) return false;
+    return start.difference(DateTime.now()) > const Duration(hours: 2);
+  }
+
+  bool get canCancelFreeTicket => isFreeOrDiscounted && isValid && !isUsed && isMoreThan2HoursBeforeSession;
+
+  bool get canRequestRefund => !isZeroAmountOrFree && isOrderPaid && isValid && !isUsed && isRefundAllowedByPolicy;
 
   int get statusRank {
     if (isValid) return 1;

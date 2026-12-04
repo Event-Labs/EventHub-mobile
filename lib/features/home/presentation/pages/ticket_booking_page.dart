@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/api/auth_service.dart';
@@ -177,7 +178,13 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
   double _promoDiscountAmount = 0.0;
   bool _termsAccepted = false;
   bool _isCheckingOut = false;
+  bool _isValidatingPromo = false;
+  bool _isLoadingPromos = false;
   String? _bookingToken;
+  bool _allowInitialPreselection = true;
+  bool _didSkipStep2 = false;
+
+  bool get _collectAttendees => widget.event.requireAttendeeInfo;
 
   @override
   void initState() {
@@ -341,6 +348,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
   }
 
   void _initTicketQuantities() {
+    _ticketQuantities.clear();
     final availableTypes = _getAvailableTicketTypes();
     for (final t in availableTypes) {
       _ticketQuantities[t.id] = 0;
@@ -348,19 +356,15 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
     if (_hasSeatMap) return;
 
-    // Select initial ticket if provided or default first ticket to 1
-    if (widget.initialTicketTypeId != null &&
+    // Only pre-fill if explicitly requested via initialTicketTypeId;
+    // otherwise start all ticket quantities at 0 so the customer chooses manually.
+    if (_allowInitialPreselection &&
+        widget.initialTicketTypeId != null &&
         _ticketQuantities.containsKey(widget.initialTicketTypeId)) {
       _ticketQuantities[widget.initialTicketTypeId!] =
           widget.initialQuantity != null && widget.initialQuantity! > 0
               ? widget.initialQuantity!
               : 1;
-    } else if (availableTypes.isNotEmpty) {
-      final firstAvailable =
-          availableTypes.firstWhere((t) => !t.isSoldOut, orElse: () => availableTypes.first);
-      if (!firstAvailable.isSoldOut) {
-        _ticketQuantities[firstAvailable.id] = 1;
-      }
     }
   }
 
@@ -524,13 +528,66 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     }
   }
 
-  Future<void> _fetchPromos() async {
+  Future<void> _fetchPromos({VoidCallback? onDone}) async {
+    _isLoadingPromos = true;
     final promos = await OrdersService().getAvailablePromotions(widget.event.id);
     if (mounted) {
       setState(() {
         _availablePromos = promos;
+        _isLoadingPromos = false;
       });
+      onDone?.call();
     }
+  }
+
+  bool _isPublicPromo(Map<String, dynamic> p) {
+    if (p['is_hidden'] == true || p['is_hidden'] == 'true' || p['is_hidden'] == 1) return false;
+    if (p['is_public'] == false || p['is_public'] == 'false' || p['is_public'] == 0) return false;
+    final vis = p['visibility']?.toString().toUpperCase();
+    if (vis == 'PRIVATE' || vis == 'HIDDEN') return false;
+    return true;
+  }
+
+  bool _isPromoCurrentlyValid(Map<String, dynamic> p) {
+    if (p['is_active'] == false) return false;
+    final status = p['status']?.toString();
+    if (status != null && status.isNotEmpty && status != 'Active') return false;
+    final endStr = p['end_time']?.toString();
+    if (endStr == null || endStr.isEmpty) return false;
+    final endDt = DateTime.tryParse(endStr);
+    if (endDt == null || DateTime.now().isAfter(endDt)) return false;
+    final startStr = p['start_time']?.toString();
+    if (startStr != null && startStr.isNotEmpty) {
+      final startDt = DateTime.tryParse(startStr);
+      if (startDt != null && DateTime.now().isBefore(startDt)) return false;
+    }
+    final limit = p['usage_limit'] != null ? int.tryParse(p['usage_limit'].toString()) : null;
+    final usedCount = int.tryParse(p['used_count']?.toString() ?? '0') ?? 0;
+    final usageCount = int.tryParse(p['usage_count']?.toString() ?? '0') ?? 0;
+    final used = usedCount > usageCount ? usedCount : usageCount;
+    if (limit != null && used >= limit) return false;
+    return true;
+  }
+
+  List<Map<String, dynamic>> get _publicValidPromos {
+    return _availablePromos
+        .where((p) => _isPublicPromo(p) && _isPromoCurrentlyValid(p))
+        .toList();
+  }
+
+  String _formatPromoTitle(Map<String, dynamic> promo) {
+    final discountType = promo['discount_type']?.toString().toUpperCase();
+    final discountVal = double.tryParse(promo['discount_value']?.toString() ?? '0') ?? 0.0;
+    final maxDiscount = promo['max_discount'] != null
+        ? double.tryParse(promo['max_discount'].toString())
+        : null;
+    if (discountType == 'PERCENTAGE') {
+      final capStr = maxDiscount != null && maxDiscount > 0
+          ? ', tối đa ${_formatCurrency(maxDiscount)}'
+          : '';
+      return 'Giảm ${discountVal.toInt()}%$capStr';
+    }
+    return 'Giảm ${_formatCurrency(discountVal)}';
   }
 
   @override
@@ -785,6 +842,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
         _buyerEmailController.text.trim().isEmpty ||
         _buyerPhoneController.text.trim().isEmpty) {
       await _fetchUserProfile();
+      if (!mounted) return;
     }
 
     _syncAttendeeSlots();
@@ -792,7 +850,33 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
       _holdExpiresAt = DateTime.now().add(Duration(seconds: _countdownSeconds > 0 ? _countdownSeconds : 900));
     }
     _startCountdown();
-    setState(() => _currentStep = 2);
+
+    // Match Web BookingSeatsPage canFastForward:
+    // If event does NOT require attendee info and buyer info is complete & valid,
+    // bypass Step 2 (info form) and jump directly to Step 3 (order review).
+    final buyerName = _buyerNameController.text.trim();
+    final buyerEmail = _buyerEmailController.text.trim();
+    final buyerPhone = _buyerPhoneController.text.trim();
+    final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+    final phoneRegex = RegExp(r'^(0|\+84)(3|5|7|8|9)[0-9]{8}$');
+    final isBuyerComplete = buyerName.isNotEmpty &&
+        emailRegex.hasMatch(buyerEmail) &&
+        buyerPhone.isNotEmpty &&
+        phoneRegex.hasMatch(buyerPhone);
+
+    if (!_collectAttendees && isBuyerComplete) {
+      _recalculatePromoDiscount();
+      setState(() {
+        _didSkipStep2 = true;
+        _currentStep = 3;
+      });
+      return;
+    }
+
+    setState(() {
+      _didSkipStep2 = false;
+      _currentStep = 2;
+    });
   }
 
   void _goToStep3() {
@@ -832,7 +916,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     }
 
     // Validate attendees if required
-    if (widget.event.requireAttendeeInfo == true) {
+    if (_collectAttendees) {
       for (int i = 0; i < _attendeeSlots.length; i++) {
         final slot = _attendeeSlots[i];
         final name = slot.nameController.text.trim();
@@ -853,61 +937,75 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     setState(() => _currentStep = 3);
   }
 
-  void _applyPromoCode(String rawCode) {
-    final code = rawCode.trim().toUpperCase();
-    if (code.isEmpty) {
+  Future<void> _applyPromoCode(String rawCode) async {
+    final subtotal = _subtotalPrice;
+    if (subtotal <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vui lòng nhập mã voucher / khuyến mãi!'), backgroundColor: Colors.orange),
+        const SnackBar(
+          content: Text('Vé miễn phí không áp dụng mã ưu đãi.'),
+          backgroundColor: AppColors.error,
+        ),
       );
       return;
     }
 
-    final found = _availablePromos.firstWhere(
-      (p) => p['code']?.toString().toUpperCase() == code,
-      orElse: () => {},
-    );
+    final code = rawCode.trim().toUpperCase();
+    if (code.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng nhập mã khuyến mãi.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
 
-    final subtotal = _subtotalPrice;
+    setState(() => _isValidatingPromo = true);
+    try {
+      final result = await OrdersService().validateEventPromo(
+        widget.event.id,
+        code: code,
+        subtotal: subtotal,
+      );
+      if (!mounted) return;
 
-    if (found.isNotEmpty) {
-      final minOrder = double.tryParse(found['min_order_value']?.toString() ?? '0') ?? 0.0;
-      if (subtotal < minOrder) {
+      if (result['success'] == true && result['data'] is Map) {
+        final found = Map<String, dynamic>.from(result['data'] as Map);
+        final resolvedCode = found['code']?.toString().trim().toUpperCase() ?? code;
+        setState(() {
+          _appliedPromo = found;
+          _appliedPromoCode = resolvedCode;
+          _promoController.text = resolvedCode;
+        });
+        _recalculatePromoDiscount();
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Đơn hàng cần tối thiểu ${_formatCurrency(minOrder)} để áp dụng mã này.'),
-            backgroundColor: Colors.orange,
+            content: Text('Áp dụng mã khuyến mãi $resolvedCode thành công!'),
+            backgroundColor: const Color(0xFF06B6D4),
           ),
         );
-        return;
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result['message']?.toString() ?? 'Mã khuyến mãi không khả dụng hoặc không chính xác.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
       }
-
-      setState(() {
-        _appliedPromo = found;
-        _appliedPromoCode = found['code'];
-        _promoController.text = found['code'];
-      });
-      _recalculatePromoDiscount();
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã áp dụng mã giảm giá ${found['code']} thành công!'),
-          backgroundColor: const Color(0xFF06B6D4),
-        ),
-      );
-    } else {
-      // Saved promo code for checkout
-      setState(() {
-        _appliedPromo = null;
-        _appliedPromoCode = code;
-        _promoController.text = code;
-        _promoDiscountAmount = 0.0;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã lưu mã $code. Hệ thống sẽ áp dụng khi thanh toán.'),
-          backgroundColor: const Color(0xFF06B6D4),
-        ),
-      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Mã khuyến mãi không khả dụng hoặc không chính xác.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isValidatingPromo = false);
+      }
     }
   }
 
@@ -924,7 +1022,22 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
   }
 
   void _recalculatePromoDiscount() {
+    final subtotal = _subtotalPrice;
+    if (subtotal <= 0) {
+      _appliedPromo = null;
+      _appliedPromoCode = null;
+      _promoController.clear();
+      _promoDiscountAmount = 0.0;
+      return;
+    }
+
     if (_appliedPromo == null) {
+      _promoDiscountAmount = 0.0;
+      return;
+    }
+
+    final minOrder = double.tryParse(_appliedPromo!['min_order_value']?.toString() ?? '0') ?? 0.0;
+    if (subtotal < minOrder) {
       _promoDiscountAmount = 0.0;
       return;
     }
@@ -935,11 +1048,10 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
         ? double.tryParse(_appliedPromo!['max_discount'].toString())
         : null;
 
-    final subtotal = _subtotalPrice;
     double calculated = 0.0;
 
     if (discountType == 'PERCENTAGE') {
-      calculated = (subtotal * discountVal) / 100;
+      calculated = ((subtotal * discountVal) / 100).roundToDouble();
       if (maxDiscount != null && maxDiscount > 0) {
         calculated = calculated.clamp(0.0, maxDiscount);
       }
@@ -985,7 +1097,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
     // Build attendees list
     final List<OrderAttendeeInput> attendees = [];
-    if (_attendeeSlots.isNotEmpty) {
+    if (_collectAttendees && _attendeeSlots.isNotEmpty) {
       for (final slot in _attendeeSlots) {
         final name = slot.nameController.text.trim();
         final email = slot.emailController.text.trim();
@@ -1247,9 +1359,15 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
           onPressed: () {
             if (_currentStep == 3) {
-              setState(() => _currentStep = 2);
+              setState(() {
+                _currentStep = _didSkipStep2 ? 1 : 2;
+                _didSkipStep2 = false;
+              });
             } else if (_currentStep == 2) {
-              setState(() => _currentStep = 1);
+              setState(() {
+                _didSkipStep2 = false;
+                _currentStep = 1;
+              });
             } else {
               Navigator.pop(context);
             }
@@ -2129,86 +2247,143 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     );
   }
 
+  bool _isSessionExpired(EventSessionModel session) {
+    final now = DateTime.now();
+    if (session.endTime != null) {
+      final end = DateTime.tryParse(session.endTime!)?.toLocal();
+      if (end != null) return end.isBefore(now);
+    }
+    if (session.startTime != null) {
+      final start = DateTime.tryParse(session.startTime!)?.toLocal();
+      if (start != null) return start.isBefore(now.subtract(const Duration(hours: 4)));
+    }
+    return false;
+  }
+
   void _showSessionSelectionSheet() {
+    final sessions = widget.event.sessions;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF0A1024),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Chọn suất diễn',
-                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white70, size: 20),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              ...widget.event.sessions.map((s) {
-                final isSelected = _selectedSession?.id == s.id;
-                return GestureDetector(
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    setState(() {
-                      _selectedSession = s;
-                      _initTicketQuantities();
-                    });
-                    _loadSessionSeats(s.id);
-                  },
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF141F3C) : const Color(0xFF101932),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isSelected ? const Color(0xFFC99A47) : Colors.white.withOpacity(0.08),
-                        width: isSelected ? 1.5 : 1,
+        return SafeArea(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.72,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Chọn suất diễn',
+                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (sessions.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: Text(
+                        'Chưa có suất diễn nào khả dụng.',
+                        style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 13),
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isSelected ? Icons.check_circle_rounded : Icons.radio_button_off_rounded,
-                          color: isSelected ? const Color(0xFFE6C17A) : Colors.white30,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _formatShortDate(s.startTime),
-                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: sessions.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (c, idx) {
+                        final s = sessions[idx];
+                        final isSelected = _selectedSession?.id == s.id;
+                        final isExpired = _isSessionExpired(s);
+                        return GestureDetector(
+                          onTap: isExpired
+                              ? null
+                              : () {
+                                  Navigator.pop(ctx);
+                                  setState(() {
+                                    _allowInitialPreselection = false;
+                                    _selectedSession = s;
+                                    _initTicketQuantities();
+                                  });
+                                  _loadSessionSeats(s.id);
+                                },
+                          child: Opacity(
+                            opacity: isExpired ? 0.55 : 1.0,
+                            child: Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: isSelected ? const Color(0xFF141F3C) : const Color(0xFF101932),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: isSelected ? const Color(0xFFC99A47) : Colors.white.withOpacity(0.08),
+                                  width: isSelected ? 1.5 : 1,
+                                ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                _formatSessionTime(s.startTime, s.endTime),
-                                style: const TextStyle(color: Color(0xFF06B6D4), fontSize: 13),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isSelected ? Icons.check_circle_rounded : Icons.radio_button_off_rounded,
+                                    color: isSelected ? const Color(0xFFE6C17A) : Colors.white30,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          _formatShortDate(s.startTime),
+                                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _formatSessionTime(s.startTime, s.endTime),
+                                          style: const TextStyle(color: Color(0xFF06B6D4), fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (isExpired)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF1E2846),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Text(
+                                        'Hết hạn',
+                                        style: TextStyle(color: Colors.white54, fontSize: 11, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
-                );
-              }),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -2232,7 +2407,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
     final bName = _buyerNameController.text.trim();
     final bEmail = _buyerEmailController.text.trim();
-    if (_attendeeSlots.isNotEmpty && (bName.isNotEmpty || bEmail.isNotEmpty)) {
+    if (_collectAttendees && _attendeeSlots.isNotEmpty && (bName.isNotEmpty || bEmail.isNotEmpty)) {
       final firstSlot = _attendeeSlots.first;
       if (firstSlot.nameController.text.trim().isEmpty && bName.isNotEmpty) {
         firstSlot.nameController.text = bName;
@@ -2306,8 +2481,8 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
         const SizedBox(height: 20),
 
-        // Attendee Info Slots (if attendees exists)
-        if (_attendeeSlots.isNotEmpty) ...[
+        // Attendee Info Slots (only shown when event requires attendee collection)
+        if (_collectAttendees && _attendeeSlots.isNotEmpty) ...[
           const Row(
             children: [
               Icon(Icons.groups_rounded, color: Color(0xFF06B6D4), size: 20),
@@ -2319,11 +2494,9 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
             ],
           ),
           const SizedBox(height: 4),
-          Text(
-            widget.event.requireAttendeeInfo == true
-                ? 'Sự kiện yêu cầu điền danh sách người tham dự cho từng vé.'
-                : 'Thông tin tham dự giúp ban tổ chức in tên vé và đối soát tại quầy check-in.',
-            style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+          const Text(
+            'Sự kiện yêu cầu điền danh sách người tham dự cho từng vé.',
+            style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
           ),
           const SizedBox(height: 12),
 
@@ -2545,7 +2718,10 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
                     ],
                   ),
                   GestureDetector(
-                    onTap: () => setState(() => _currentStep = 2),
+                    onTap: () => setState(() {
+                      _didSkipStep2 = false;
+                      _currentStep = 2;
+                    }),
                     child: const Text(
                       'Thay đổi',
                       style: TextStyle(color: Color(0xFF06B6D4), fontSize: 12, fontWeight: FontWeight.bold),
@@ -2571,8 +2747,8 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
         const SizedBox(height: 16),
 
-        // 4. Attendees List Card (matching Web review step)
-        if (_attendeeSlots.isNotEmpty) ...[
+        // 4. Attendees List Card (only shown when event requires attendee collection, matching Web review step)
+        if (_collectAttendees && _attendeeSlots.isNotEmpty) ...[
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -2672,159 +2848,195 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           const SizedBox(height: 16),
         ],
 
-        // 5. Promo code card with "Danh sách voucher" button (matching Web)
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF101932),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Expanded(
-                    child: Row(
-                      children: [
-                        Icon(Icons.local_offer_outlined, color: Color(0xFFE6C17A), size: 18),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Mã giảm giá & Khuyến mãi',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _showVoucherSelectionModal,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF06B6D4).withOpacity(0.12),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFF06B6D4).withOpacity(0.3)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.confirmation_number_outlined, color: Color(0xFF06B6D4), size: 12),
-                          const SizedBox(width: 4),
-                          Text(
-                            _availablePromos.isNotEmpty
-                                ? 'Chọn voucher (${_availablePromos.length})'
-                                : 'Chọn voucher',
-                            style: const TextStyle(
-                              color: Color(0xFF06B6D4),
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+        // 5. Promo code card with plain "Chọn voucher" trigger (matching Web)
+        Builder(
+          builder: (context) {
+            final isFreeOrder = _subtotalPrice <= 0;
+            final publicPromos = _publicValidPromos;
 
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0C142A),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.white.withOpacity(0.1)),
-                      ),
-                      child: TextField(
-                        controller: _promoController,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                          hintText: 'Nhập mã voucher / ưu đãi',
-                          hintStyle: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  ElevatedButton(
-                    onPressed: () => _applyPromoCode(_promoController.text),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFC99A47),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    ),
-                    child: const Text('Áp dụng', style: TextStyle(color: Color(0xFF070D1E), fontWeight: FontWeight.bold)),
-                  ),
-                ],
+            return Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101932),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white.withOpacity(0.08)),
               ),
-
-              // Applied Promo Badge
-              if (_appliedPromoCode != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF06B6D4).withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF06B6D4).withOpacity(0.4)),
-                  ),
-                  child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      const Icon(Icons.check_circle_rounded, color: Color(0xFF06B6D4), size: 18),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      const Expanded(
+                        child: Row(
                           children: [
-                            Text(
-                              'Mã $_appliedPromoCode đã áp dụng',
-                              style: const TextStyle(color: Color(0xFF06B6D4), fontSize: 12, fontWeight: FontWeight.bold),
-                            ),
-                            if (_promoDiscountAmount > 0)
-                              Text(
-                                'Được giảm: -${_formatCurrency(_promoDiscountAmount)}',
-                                style: const TextStyle(color: Color(0xFF34D399), fontSize: 12, fontWeight: FontWeight.bold),
-                              )
-                            else
-                              const Text(
-                                'Mã đã được lưu và sẽ đối soát khi thanh toán',
-                                style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 11),
+                            Icon(Icons.local_offer_outlined, color: Color(0xFFE6C17A), size: 18),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Mã giảm giá & Khuyến mãi',
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
+                            ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       GestureDetector(
-                        onTap: _removePromoCode,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.red.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.red.withOpacity(0.3)),
-                          ),
-                          child: const Text(
-                            'Hủy áp dụng',
-                            style: TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                        onTap: isFreeOrder ? null : _showVoucherSelectionModal,
+                        behavior: HitTestBehavior.opaque,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(
+                            publicPromos.isNotEmpty
+                                ? 'Chọn voucher (${publicPromos.length})'
+                                : 'Chọn voucher',
+                            style: TextStyle(
+                              color: isFreeOrder ? Colors.white24 : const Color(0xFF06B6D4),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ),
                     ],
                   ),
-                ),
-              ],
-            ],
-          ),
+                  const SizedBox(height: 12),
+
+                  if (!isFreeOrder && _appliedPromoCode != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFC99A47).withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE6C17A).withOpacity(0.45)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 6,
+                                  children: [
+                                    Text(
+                                      _appliedPromoCode!,
+                                      style: const TextStyle(
+                                        color: Color(0xFFE6C17A),
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.bold,
+                                        fontFamily: 'monospace',
+                                      ),
+                                    ),
+                                    if (_appliedPromo != null)
+                                      Text(
+                                        _formatPromoTitle(_appliedPromo!),
+                                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                if (_promoDiscountAmount > 0)
+                                  Text(
+                                    'Được giảm: -${_formatCurrency(_promoDiscountAmount)}',
+                                    style: const TextStyle(color: Color(0xFF34D399), fontSize: 12, fontWeight: FontWeight.bold),
+                                  )
+                                else
+                                  const Text(
+                                    'Mã đã được lưu và sẽ đối soát khi thanh toán',
+                                    style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 11),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            onPressed: _removePromoCode,
+                            tooltip: 'Hủy áp dụng',
+                            padding: const EdgeInsets.all(6),
+                            constraints: const BoxConstraints(),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white70,
+                              size: 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0C142A),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: Colors.white.withOpacity(0.1)),
+                            ),
+                            child: TextField(
+                              controller: _promoController,
+                              enabled: !isFreeOrder && !_isValidatingPromo,
+                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              textCapitalization: TextCapitalization.characters,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              inputFormatters: [
+                                TextInputFormatter.withFunction((oldValue, newValue) {
+                                  return newValue.copyWith(
+                                    text: newValue.text.toUpperCase(),
+                                    selection: newValue.selection,
+                                  );
+                                }),
+                              ],
+                              onSubmitted: (val) {
+                                if (!isFreeOrder && !_isValidatingPromo) {
+                                  _applyPromoCode(val);
+                                }
+                              },
+                              decoration: InputDecoration(
+                                hintText: isFreeOrder ? 'Không áp dụng cho vé miễn phí' : 'Nhập mã voucher / ưu đãi',
+                                hintStyle: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton(
+                          onPressed: (isFreeOrder || _isValidatingPromo)
+                              ? null
+                              : () => _applyPromoCode(_promoController.text),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFC99A47),
+                            disabledBackgroundColor: const Color(0xFF1E2846),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          ),
+                          child: _isValidatingPromo
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF070D1E)),
+                                )
+                              : Text(
+                                  'Áp dụng',
+                                  style: TextStyle(
+                                    color: isFreeOrder ? Colors.white38 : const Color(0xFF070D1E),
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            );
+          },
         ),
 
         const SizedBox(height: 16),
@@ -2842,7 +3054,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
             children: [
               const Row(
                 children: [
-                  Icon(Icons.verified_user_outlined, color: Color(0xFF06B6D4), size: 18),
+                  Icon(Icons.verified_user_outlined, color: Color(0xFFE6C17A), size: 18),
                   SizedBox(width: 8),
                   Text(
                     'Điều khoản & Chính sách sự kiện',
@@ -3093,7 +3305,10 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
 
   void _showVoucherSelectionModal() {
     final subtotal = _subtotalPrice;
+    if (subtotal <= 0) return;
+
     Map<String, dynamic>? tempSelected = _appliedPromo;
+    bool hasTriggeredRefresh = false;
 
     showModalBottomSheet(
       context: context,
@@ -3105,6 +3320,26 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
       builder: (modalCtx) {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
+            if (!hasTriggeredRefresh) {
+              hasTriggeredRefresh = true;
+              _fetchPromos(
+                onDone: () {
+                  if (ctx.mounted) {
+                    setModalState(() {
+                      if (tempSelected == null && _appliedPromoCode != null) {
+                        final matched = _publicValidPromos.where(
+                          (p) => p['code']?.toString().toUpperCase() == _appliedPromoCode!.toUpperCase(),
+                        );
+                        if (matched.isNotEmpty) tempSelected = matched.first;
+                      }
+                    });
+                  }
+                },
+              );
+            }
+
+            final publicPromos = _publicValidPromos;
+
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
               constraints: BoxConstraints(
@@ -3118,24 +3353,27 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Chọn voucher sự kiện',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 17,
-                              fontWeight: FontWeight.bold,
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Chọn voucher sự kiện',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          SizedBox(height: 2),
-                          Text(
-                            'Chọn mã ưu đãi từ Ban tổ chức',
-                            style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-                          ),
-                        ],
+                            SizedBox(height: 2),
+                            Text(
+                              'Chỉ hiển thị mã giảm giá công khai của Ban tổ chức',
+                              style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                            ),
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       IconButton(
                         onPressed: () => Navigator.pop(modalCtx),
                         icon: const Icon(Icons.close_rounded, color: Colors.white70),
@@ -3144,148 +3382,156 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Voucher List
+                  // Voucher List (public promos only)
                   Flexible(
-                    child: _availablePromos.isEmpty
+                    child: _isLoadingPromos && publicPromos.isEmpty
                         ? const Center(
                             child: Padding(
                               padding: EdgeInsets.symmetric(vertical: 32),
-                              child: Text(
-                                'Sự kiện này chưa có mã giảm giá công khai.',
-                                style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 13, fontStyle: FontStyle.italic),
-                              ),
+                              child: CircularProgressIndicator(color: Color(0xFFE6C17A)),
                             ),
                           )
-                        : ListView.separated(
-                            shrinkWrap: true,
-                            itemCount: _availablePromos.length,
-                            separatorBuilder: (_, __) => const SizedBox(height: 10),
-                            itemBuilder: (c, idx) {
-                              final p = _availablePromos[idx];
-                              final code = p['code']?.toString() ?? '';
-                              final minOrder = double.tryParse(p['min_order_value']?.toString() ?? '0') ?? 0.0;
-                              final discountType = p['discount_type']?.toString().toUpperCase();
-                              final discountVal = double.tryParse(p['discount_value']?.toString() ?? '0') ?? 0.0;
-                              final maxDiscount = p['max_discount'] != null
-                                  ? double.tryParse(p['max_discount'].toString())
-                                  : null;
-                              final endTime = p['end_time']?.toString();
-
-                              String title = '';
-                              if (discountType == 'PERCENTAGE') {
-                                final capStr = maxDiscount != null && maxDiscount > 0
-                                    ? ', tối đa ${_formatCurrency(maxDiscount)}'
-                                    : '';
-                                title = 'Giảm ${discountVal.toInt()}%$capStr';
-                              } else {
-                                title = 'Giảm ${_formatCurrency(discountVal)}';
-                              }
-
-                              final isUsable = subtotal >= minOrder;
-                              final isSelected = tempSelected != null &&
-                                  tempSelected!['code']?.toString().toUpperCase() == code.toUpperCase();
-
-                              return GestureDetector(
-                                onTap: () {
-                                  if (!isUsable) return;
-                                  setModalState(() {
-                                    if (isSelected) {
-                                      tempSelected = null;
-                                    } else {
-                                      tempSelected = p;
-                                    }
-                                  });
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? const Color(0xFFC99A47).withOpacity(0.15)
-                                        : const Color(0xFF0C142A),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? const Color(0xFFE6C17A)
-                                          : Colors.white.withOpacity(isUsable ? 0.12 : 0.05),
-                                      width: isSelected ? 1.5 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              title,
-                                              style: TextStyle(
-                                                color: isUsable ? Colors.white : Colors.white38,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 14,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Row(
-                                              children: [
-                                                const Text('Mã: ', style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12)),
-                                                Text(
-                                                  code,
-                                                  style: TextStyle(
-                                                    color: isUsable ? const Color(0xFFE6C17A) : Colors.white38,
-                                                    fontWeight: FontWeight.bold,
-                                                    fontFamily: 'monospace',
-                                                    fontSize: 13,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              'Đơn tối thiểu: ${_formatCurrency(minOrder)}',
-                                              style: TextStyle(
-                                                color: isUsable ? const Color(0xFF8B9CB5) : Colors.white24,
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                            if (endTime != null) ...[
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                'HSD: ${_formatShortDate(endTime)}',
-                                                style: const TextStyle(color: Color(0xFFE6C17A), fontSize: 11),
-                                              ),
-                                            ],
-                                            if (!isUsable) ...[
-                                              const SizedBox(height: 4),
-                                              const Text(
-                                                'Đơn hàng chưa đủ điều kiện áp dụng',
-                                                style: TextStyle(color: Color(0xFFF43F5E), fontSize: 11, fontWeight: FontWeight.bold),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Container(
-                                        width: 24,
-                                        height: 24,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: isSelected ? const Color(0xFFE6C17A) : Colors.transparent,
-                                          border: Border.all(
-                                            color: isSelected ? const Color(0xFFE6C17A) : Colors.white30,
-                                            width: 2,
-                                          ),
-                                        ),
-                                        child: isSelected
-                                            ? const Icon(Icons.check, size: 16, color: Color(0xFF070D1E))
-                                            : null,
-                                      ),
-                                    ],
+                        : publicPromos.isEmpty
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 32),
+                                  child: Text(
+                                    'Sự kiện này chưa có mã giảm giá công khai.',
+                                    style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 13, fontStyle: FontStyle.italic),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
+                              )
+                            : ListView.separated(
+                                shrinkWrap: true,
+                                itemCount: publicPromos.length,
+                                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                                itemBuilder: (c, idx) {
+                                  final p = publicPromos[idx];
+                                  final code = p['code']?.toString() ?? '';
+                                  final minOrder = double.tryParse(p['min_order_value']?.toString() ?? '0') ?? 0.0;
+                                  final discountType = p['discount_type']?.toString().toUpperCase();
+                                  final maxDiscount = p['max_discount'] != null
+                                      ? double.tryParse(p['max_discount'].toString())
+                                      : null;
+                                  final endTime = p['end_time']?.toString();
+                                  final title = _formatPromoTitle(p);
+
+                                  final isUsable = subtotal > 0 && subtotal >= minOrder;
+                                  final isSelected = tempSelected != null &&
+                                      (tempSelected!['id'] == p['id'] ||
+                                          tempSelected!['code']?.toString().toUpperCase() == code.toUpperCase());
+
+                                  return GestureDetector(
+                                    onTap: () {
+                                      if (!isUsable) return;
+                                      setModalState(() {
+                                        if (isSelected) {
+                                          tempSelected = null;
+                                        } else {
+                                          tempSelected = p;
+                                        }
+                                      });
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.all(14),
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? const Color(0xFFC99A47).withOpacity(0.15)
+                                            : const Color(0xFF0C142A),
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: isSelected
+                                              ? const Color(0xFFE6C17A)
+                                              : Colors.white.withOpacity(isUsable ? 0.12 : 0.05),
+                                          width: isSelected ? 1.5 : 1,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  title,
+                                                  style: TextStyle(
+                                                    color: isUsable ? Colors.white : Colors.white38,
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 14,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Row(
+                                                  children: [
+                                                    const Text('Mã: ', style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12)),
+                                                    Text(
+                                                      code,
+                                                      style: TextStyle(
+                                                        color: isUsable ? const Color(0xFFE6C17A) : Colors.white38,
+                                                        fontWeight: FontWeight.bold,
+                                                        fontFamily: 'monospace',
+                                                        fontSize: 13,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  'Đơn tối thiểu: ${_formatCurrency(minOrder)}',
+                                                  style: TextStyle(
+                                                    color: isUsable ? const Color(0xFF8B9CB5) : Colors.white24,
+                                                    fontSize: 11,
+                                                  ),
+                                                ),
+                                                if (discountType == 'PERCENTAGE' && maxDiscount != null && maxDiscount > 0) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    'Giảm tối đa: ${_formatCurrency(maxDiscount)}',
+                                                    style: TextStyle(
+                                                      color: isUsable ? const Color(0xFF8B9CB5) : Colors.white24,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ],
+                                                if (endTime != null) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    'HSD: ${_formatShortDate(endTime)}',
+                                                    style: const TextStyle(color: Color(0xFFE6C17A), fontSize: 11),
+                                                  ),
+                                                ],
+                                                if (!isUsable) ...[
+                                                  const SizedBox(height: 4),
+                                                  const Text(
+                                                    'Đơn hàng chưa đủ điều kiện áp dụng',
+                                                    style: TextStyle(color: Color(0xFFF43F5E), fontSize: 11, fontWeight: FontWeight.bold),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Container(
+                                            width: 24,
+                                            height: 24,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: isSelected ? const Color(0xFFE6C17A) : Colors.transparent,
+                                              border: Border.all(
+                                                color: isSelected ? const Color(0xFFE6C17A) : Colors.white30,
+                                                width: 2,
+                                              ),
+                                            ),
+                                            child: isSelected
+                                                ? const Icon(Icons.check, size: 16, color: Color(0xFF070D1E))
+                                                : null,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                   ),
 
                   const SizedBox(height: 16),
@@ -3299,7 +3545,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
                         if (tempSelected != null) {
                           final code = tempSelected!['code']?.toString() ?? '';
                           _applyPromoCode(code);
-                        } else {
+                        } else if (_appliedPromoCode != null) {
                           _removePromoCode();
                         }
                       },

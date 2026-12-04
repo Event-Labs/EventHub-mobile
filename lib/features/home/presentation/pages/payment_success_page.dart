@@ -184,66 +184,48 @@ class PaymentSuccessPage extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             // Event Information
-                            Row(
+                            Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFE6C17A).withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: const Color(0xFFE6C17A).withValues(alpha: 0.4)),
+                                Text(
+                                  eventTitle,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                  child: const Icon(Icons.festival_rounded, color: Color(0xFFE6C17A), size: 24),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        eventTitle,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                        maxLines: 2,
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.access_time, color: Color(0xFF8B9CB5), size: 13),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        eventTime,
+                                        style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                                        maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          const Icon(Icons.access_time, color: Color(0xFF8B9CB5), size: 13),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              eventTime,
-                                              style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    const Icon(Icons.location_on_outlined, color: Color(0xFF8B9CB5), size: 13),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        eventLocation,
+                                        style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(height: 3),
-                                      Row(
-                                        children: [
-                                          const Icon(Icons.location_on_outlined, color: Color(0xFF8B9CB5), size: 13),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              eventLocation,
-                                              style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -272,35 +254,6 @@ class PaymentSuccessPage extends StatelessWidget {
                               amount == 0 ? 'Miễn phí' : _formatCurrency(amount),
                               valueColor: const Color(0xFFE6C17A),
                               isBold: true,
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // Notice Box
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF06B6D4).withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFF06B6D4).withValues(alpha: 0.3)),
-                        ),
-                        child: const Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(Icons.info_outline_rounded, color: Color(0xFF06B6D4), size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'Mã QR soát vé đã được lưu vào mục "Vé của tôi". Khi đến sự kiện, bạn chỉ cần xuất trình mã QR tại cổng để vào check-in.',
-                                style: TextStyle(
-                                  color: Color(0xFFB0CADD),
-                                  fontSize: 12.5,
-                                  height: 1.4,
-                                ),
-                              ),
                             ),
                           ],
                         ),

@@ -19,24 +19,32 @@ class TicketsService {
     if (response['success'] == true && response['data'] != null) {
       final List list = response['data'] is List ? response['data'] : [];
       final tickets = list.map((e) => TicketModel.fromJson(e)).toList();
-      _sortTickets(tickets);
+      sortTickets(tickets);
       return tickets;
     }
     return [];
   }
 
-  void _sortTickets(List<TicketModel> tickets) {
+  static int _parseEpochMs(String? raw) {
+    if (raw == null || raw.isEmpty) return 0;
+    return DateTime.tryParse(raw)?.millisecondsSinceEpoch ?? 0;
+  }
+
+  /// Sorts tickets matching Web MyTicketsPage: statusRank ascending, then newest purchased first.
+  static void sortTickets(List<TicketModel> tickets) {
     tickets.sort((a, b) {
       if (a.statusRank != b.statusRank) {
         return a.statusRank.compareTo(b.statusRank);
       }
-      final timeA = a.sessionTime != null ? DateTime.tryParse(a.sessionTime!)?.millisecondsSinceEpoch ?? 0 : 0;
-      final timeB = b.sessionTime != null ? DateTime.tryParse(b.sessionTime!)?.millisecondsSinceEpoch ?? 0 : 0;
-      if (timeA != 0 && timeB != 0) {
-        if (a.isValid) {
-          return timeA.compareTo(timeB); // Nearest upcoming first
-        }
-        return timeB.compareTo(timeA); // Most recent first for past
+      final timeA = _parseEpochMs(a.orderCreatedAt ?? a.createdAt);
+      final timeB = _parseEpochMs(b.orderCreatedAt ?? b.createdAt);
+      if (timeA != timeB) {
+        return timeB.compareTo(timeA);
+      }
+      final ticketTimeA = _parseEpochMs(a.createdAt);
+      final ticketTimeB = _parseEpochMs(b.createdAt);
+      if (ticketTimeA != ticketTimeB) {
+        return ticketTimeB.compareTo(ticketTimeA);
       }
       return b.ticketCode.compareTo(a.ticketCode);
     });
@@ -48,6 +56,25 @@ class TicketsService {
       return TicketModel.fromJson(response['data']);
     }
     return null;
+  }
+
+  Future<Map<String, dynamic>> cancelFreeTicket(String ticketId, {String? reason}) async {
+    final response = await ApiClient().post(ApiConfig.cancelFreeTicket(ticketId), {
+      'reason': (reason != null && reason.trim().isNotEmpty)
+          ? reason.trim()
+          : 'Khách hàng tự hủy vé miễn phí',
+    });
+    if (response['success'] == true) {
+      return {
+        'success': true,
+        'message': response['message'] ?? 'Hủy vé miễn phí thành công',
+        'data': response['data'],
+      };
+    }
+    return {
+      'success': false,
+      'message': response['message'] ?? 'Không thể hủy vé. Vui lòng thử lại sau.',
+    };
   }
 
   /// Downloads the official vector SVG ticket from backend API
