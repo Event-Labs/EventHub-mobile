@@ -26,37 +26,15 @@ class _EventDetailPageState extends State<EventDetailPage> {
   bool _isOverviewExpanded = false;
   String? _selectedSessionId;
   final Set<String> _expandedSessionIds = {};
+  final GlobalKey _sessionsSectionKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
     if (widget.event != null) {
       _event = widget.event;
-      _initFirstSession(widget.event!);
     }
     _loadDetail();
-  }
-
-  void _initFirstSession(EventModel event) {
-    if (_selectedSessionId == null && event.sessions.isNotEmpty) {
-      final now = DateTime.now();
-      // Select first active session if available
-      final activeSessions = event.sessions.where((s) {
-        if (s.endTime != null) {
-          final end = DateTime.tryParse(s.endTime!);
-          return end != null && end.isAfter(now);
-        }
-        return true;
-      }).toList();
-
-      if (activeSessions.isNotEmpty) {
-        _selectedSessionId = activeSessions.first.id;
-        _expandedSessionIds.add(activeSessions.first.id);
-      } else {
-        _selectedSessionId = event.sessions.first.id;
-        _expandedSessionIds.add(event.sessions.first.id);
-      }
-    }
   }
 
   Future<void> _loadDetail() async {
@@ -69,7 +47,6 @@ class _EventDetailPageState extends State<EventDetailPage> {
       setState(() {
         _event = detail;
         _isLoading = false;
-        _initFirstSession(detail);
       });
     }
   }
@@ -522,6 +499,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
     final sessions = event.sessions;
 
     return Container(
+      key: _sessionsSectionKey,
       decoration: BoxDecoration(
         color: const Color(0xFF101932),
         borderRadius: BorderRadius.circular(20),
@@ -1075,10 +1053,24 @@ class _EventDetailPageState extends State<EventDetailPage> {
     );
   }
 
+  void _scrollToSessionsSection() {
+    final ctx = _sessionsSectionKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+        alignment: 0.08,
+      );
+    }
+  }
+
   // ==========================================
   // 7. FIXED BOTTOM ACTION BAR
   // ==========================================
   Widget _buildBottomActionBar(EventModel event, EventSessionModel selectedSession, bool isExpired) {
+    final needsSessionSelection = event.sessions.isNotEmpty && _selectedSessionId == null;
+
     return Positioned(
       bottom: 0,
       left: 0,
@@ -1129,7 +1121,9 @@ class _EventDetailPageState extends State<EventDetailPage> {
 
             // Book Button (Luxury gold gradient)
             ElevatedButton(
-              onPressed: isExpired ? null : () => _proceedToBooking(event),
+              onPressed: isExpired
+                  ? null
+                  : (needsSessionSelection ? _scrollToSessionsSection : () => _proceedToBooking(event)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFFE6C17A),
                 disabledBackgroundColor: const Color(0xFF1E2846),
@@ -1139,7 +1133,9 @@ class _EventDetailPageState extends State<EventDetailPage> {
                 shadowColor: const Color(0xFFC99A47).withOpacity(0.5),
               ),
               child: Text(
-                isExpired ? 'Đã kết thúc' : 'Đặt Vé Ngay',
+                isExpired
+                    ? 'Đã kết thúc'
+                    : (needsSessionSelection ? 'Chọn suất diễn' : 'Đặt Vé Ngay'),
                 style: TextStyle(
                   color: isExpired ? Colors.white38 : const Color(0xFF070D1E),
                   fontSize: 15,

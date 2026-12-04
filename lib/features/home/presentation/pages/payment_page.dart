@@ -4,7 +4,6 @@ import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/api/orders_service.dart';
-import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_background.dart';
 import 'payment_success_page.dart';
 
@@ -42,7 +41,6 @@ class _PaymentPageState extends State<PaymentPage> {
   Timer? _countdownTimer;
   int _secondsLeft = 900; // 15 mins default
   DateTime? _expiresAt;
-  bool _isChecking = false;
   bool _isCancelling = false;
   bool _hasNavigated = false;
 
@@ -184,9 +182,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   Future<void> _checkStatus({bool silent = false}) async {
-    if (!silent) setState(() => _isChecking = true);
     final res = await OrdersService().getOrderStatus(widget.orderId);
-    if (!silent && mounted) setState(() => _isChecking = false);
 
     if (res['success'] == true && mounted) {
       final data = res['data'];
@@ -240,7 +236,10 @@ class _PaymentPageState extends State<PaymentPage> {
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Hủy Đơn', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
@@ -261,7 +260,7 @@ class _PaymentPageState extends State<PaymentPage> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(res['message'] ?? 'Không thể hủy đơn hàng.'),
-              backgroundColor: AppColors.error,
+              backgroundColor: const Color(0xFFEF4444),
             ),
           );
         }
@@ -354,8 +353,6 @@ class _PaymentPageState extends State<PaymentPage> {
   Widget build(BuildContext context) {
     final order = _orderData?['order'] ?? {};
     final payment = _orderData?['payment'] ?? {};
-    final event = order['event'] ?? {};
-    final eventTitle = event['title']?.toString() ?? 'Sự Kiện EventHub';
 
     final qrCode = payment['qr_code']?.toString();
     final checkoutUrl = payment['checkout_url']?.toString();
@@ -383,81 +380,30 @@ class _PaymentPageState extends State<PaymentPage> {
           appBar: AppBar(
             backgroundColor: Colors.transparent,
             elevation: 0,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
-            onPressed: isExpired ? () => Navigator.pop(context) : _handleCancel,
-          ),
-          title: const Text(
-            'Thanh Toán Đơn Hàng',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          centerTitle: true,
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.close, color: Colors.white70),
-              onPressed: isExpired ? () => Navigator.pop(context) : _handleCancel,
-            ),
-          ],
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
+          onPressed: _isCancelling
+              ? null
+              : (isExpired ? () => Navigator.pop(context) : _handleCancel),
         ),
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        title: const Text(
+          'Thanh Toán Đơn Hàng',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+        ),
+        centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.close, color: Colors.white70),
+            onPressed: _isCancelling
+                ? null
+                : (isExpired ? () => Navigator.pop(context) : _handleCancel),
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
         child: Column(
           children: [
-            // Event title & Subtitle
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF101932),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFF3B82F6).withOpacity(0.3)),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3B82F6).withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFF3B82F6).withOpacity(0.4)),
-                    ),
-                    child: const Icon(Icons.schedule, color: Color(0xFF60A5FA), size: 22),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'PAYOS CHECKOUT',
-                          style: TextStyle(
-                            color: Color(0xFF60A5FA),
-                            fontWeight: FontWeight.w900,
-                            fontSize: 11,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          eventTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
             // Countdown timer box (matching Web: Thời gian giữ vé)
             Container(
               width: double.infinity,
@@ -635,21 +581,13 @@ class _PaymentPageState extends State<PaymentPage> {
                   const Divider(color: Colors.white10, height: 20),
                   _buildDetailRow(
                     'Trạng thái đơn',
-                    _orderStatus == 'PAID'
-                        ? 'Đã thanh toán'
-                        : _orderStatus == 'PENDING'
-                            ? 'Chờ thanh toán'
-                            : _orderStatus == 'EXPIRED'
-                                ? 'Đã hết hạn'
-                                : _orderStatus == 'CANCELLED'
-                                    ? 'Đã hủy'
-                                    : _orderStatus,
+                    _formatStatusLabel(_orderStatus),
                     statusTone: _orderStatus,
                   ),
                   const Divider(color: Colors.white10, height: 20),
                   _buildDetailRow(
                     'Trạng thái PayOS',
-                    _paymentStatus,
+                    _formatStatusLabel(_paymentStatus),
                     statusTone: _paymentStatus,
                   ),
                   const Divider(color: Colors.white10, height: 20),
@@ -658,42 +596,8 @@ class _PaymentPageState extends State<PaymentPage> {
               ),
             ),
 
-            const SizedBox(height: 24),
-
-            // Primary Check Status Button
-            if (!isExpired) ...[
-              ElevatedButton.icon(
-                onPressed: _isChecking ? null : () => _checkStatus(silent: false),
-                icon: _isChecking
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.refresh, color: Colors.white),
-                label: Text(
-                  _isChecking ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái',
-                  style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryContainer,
-                  minimumSize: const Size(double.infinity, 50),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: (_isCancelling || _orderStatus != 'PENDING') ? null : _handleCancel,
-                icon: const Icon(Icons.cancel_outlined, size: 18),
-                label: Text(_isCancelling ? 'Đang hủy...' : 'Hủy đơn hàng'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFEF4444),
-                  side: BorderSide(color: const Color(0xFFEF4444).withOpacity(0.4)),
-                  minimumSize: const Size(double.infinity, 46),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                ),
-              ),
-            ] else ...[
+            if (isExpired) ...[
+              const SizedBox(height: 24),
               ElevatedButton.icon(
                 onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.arrow_back, color: Colors.white),
@@ -716,16 +620,33 @@ class _PaymentPageState extends State<PaymentPage> {
 );
 }
 
+  static const Map<String, String> _statusLabelMap = {
+    'PAID': 'Đã thanh toán',
+    'COMPLETED': 'Hoàn tất',
+    'PENDING': 'Chờ thanh toán',
+    'PROCESSING': 'Đang xử lý',
+    'EXPIRED': 'Đã hết hạn',
+    'CANCELLED': 'Đã hủy',
+    'FAILED': 'Thất bại',
+    'UNDERPAID': 'Thanh toán thiếu',
+  };
+
+  String _formatStatusLabel(String status) {
+    final normalized = status.trim().toUpperCase();
+    return _statusLabelMap[normalized] ?? status;
+  }
+
   Widget _buildDetailRow(String label, String value, {bool isHighlight = false, bool isMonospace = false, String? statusTone}) {
     Color valColor = Colors.white;
     if (isHighlight) {
       valColor = const Color(0xFF60A5FA);
     } else if (statusTone != null) {
-      if (statusTone == 'PAID') {
+      final tone = statusTone.trim().toUpperCase();
+      if (tone == 'PAID' || tone == 'COMPLETED') {
         valColor = const Color(0xFF22C55E);
-      } else if (statusTone == 'PENDING') {
+      } else if (tone == 'PENDING' || tone == 'PROCESSING' || tone == 'UNDERPAID') {
         valColor = const Color(0xFFE6C17A);
-      } else if (statusTone == 'EXPIRED' || statusTone == 'CANCELLED') {
+      } else if (tone == 'EXPIRED' || tone == 'CANCELLED' || tone == 'FAILED') {
         valColor = const Color(0xFFEF4444);
       }
     }

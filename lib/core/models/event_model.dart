@@ -462,7 +462,10 @@ class EventModel {
       waitingRoomConfig: json['waiting_room_config'] is Map
           ? Map<String, dynamic>.from(json['waiting_room_config'] as Map)
           : null,
-      requireAttendeeInfo: json['require_attendee_info'] == true,
+      requireAttendeeInfo: json['require_attendee_info'] == true ||
+          json['require_attendee_info'] == 1 ||
+          json['require_attendee_info'] == 'true' ||
+          json['requireAttendeeInfo'] == true,
     );
   }
 
@@ -494,6 +497,10 @@ class EventModel {
       isLive: isLive,
       refundPolicy: refundPolicy,
       additionalTerms: additionalTerms,
+      refundPolicyData: refundPolicyData,
+      policyFileUrl: policyFileUrl,
+      policyFileName: policyFileName,
+      policyFileSize: policyFileSize,
       waitingRoomConfig: waitingRoomConfig ?? this.waitingRoomConfig,
       requireAttendeeInfo: requireAttendeeInfo ?? this.requireAttendeeInfo,
     );

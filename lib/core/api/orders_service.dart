@@ -130,4 +130,30 @@ class OrdersService {
     } catch (_) {}
     return [];
   }
+
+  /// Validates a manually entered or selected promo code against backend rules
+  /// (works for both public and hidden/non-public promos).
+  Future<Map<String, dynamic>> validateEventPromo(
+    String eventId, {
+    required String code,
+    required double subtotal,
+  }) async {
+    final response = await ApiClient().post(
+      ApiConfig.validatePromotion(eventId),
+      {
+        'code': code.trim().toUpperCase(),
+        'subtotal': subtotal,
+      },
+    );
+    if (response['success'] == true && response['data'] is Map) {
+      return {
+        'success': true,
+        'data': Map<String, dynamic>.from(response['data'] as Map),
+      };
+    }
+    return {
+      'success': false,
+      'message': response['message']?.toString() ?? 'Mã khuyến mãi không khả dụng hoặc không chính xác.',
+    };
+  }
 }

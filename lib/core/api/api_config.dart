@@ -89,17 +89,23 @@ class ApiConfig {
   static String orderStatus(String orderId) => '/orders/$orderId/status';
   static String cancelOrder(String orderId) => '/orders/$orderId/cancel';
   static String availablePromotions(String eventId) => '/promotions/public/events/$eventId/available';
+  static String validatePromotion(String eventId) => '/promotions/public/events/$eventId/validate';
 
   // Tickets
   static const String myTickets = '/tickets/me';
   static String ticketDetail(String ticketId) => '/tickets/$ticketId';
+  static String cancelFreeTicket(String ticketId) => '/tickets/$ticketId/cancel';
   static String ticketDownload(String ticketId) => '/tickets/$ticketId/download';
 
   // Refunds
   static const String refunds = '/refunds';
   static const String refundPreview = '/refunds/preview';
+  static const String refundPayoutInfo = '/refunds/payout-info';
   static const String myRefunds = '/refunds/my-requests';
   static String refundDetail(String id) => '/refunds/$id';
+  static String refundConfirmBank(String id) => '/refunds/$id/confirm-bank';
+  static String refundDispute(String id) => '/refunds/$id/dispute';
+  static String refundConfirmReceived(String id) => '/refunds/$id/confirm';
 
   // Feedbacks
   static const String feedbacks = '/feedbacks';

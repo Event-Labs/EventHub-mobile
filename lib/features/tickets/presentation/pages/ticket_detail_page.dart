@@ -12,6 +12,7 @@ import '../../../../core/models/ticket_model.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_background.dart';
 import '../../../feedback/presentation/pages/feedback_page.dart';
+import '../../../refunds/presentation/widgets/refund_detail_sheet.dart';
 
 class TicketDetailPage extends StatefulWidget {
   final String ticketId;
@@ -30,6 +31,7 @@ class TicketDetailPage extends StatefulWidget {
 class _TicketDetailPageState extends State<TicketDetailPage> {
   final GlobalKey _ticketRepaintKey = GlobalKey();
   TicketModel? _ticket;
+  RefundRequestModel? _refundRequest;
   bool _isLoading = false;
   bool _isDownloading = false;
 
@@ -39,6 +41,8 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
     _ticket = widget.initialTicket;
     if (_ticket == null) {
       _loadTicket();
+    } else {
+      _loadRefundRequest();
     }
   }
 
@@ -51,6 +55,24 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
         _isLoading = false;
       });
     }
+    await _loadRefundRequest();
+  }
+
+  Future<void> _loadRefundRequest() async {
+    try {
+      final list = await RefundsService().getMyRefundRequests();
+      if (!mounted) return;
+      final t = _ticket;
+      RefundRequestModel? match;
+      for (final item in list) {
+        if (item.ticketId == (t?.ticketId ?? widget.ticketId) ||
+            (t?.orderId != null && item.orderId == t!.orderId && (item.ticketId == null || item.ticketId == t.ticketId))) {
+          match = item;
+          break;
+        }
+      }
+      setState(() => _refundRequest = match);
+    } catch (_) {}
   }
 
   void _copyToClipboard(String text) {
@@ -383,6 +405,21 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
     );
   }
 
+  static bool _isIntermediaryBankInfo(Map<String, dynamic>? bankInfo) {
+    if (bankInfo == null) return false;
+    final acc = bankInfo['account_number']?.toString().replaceAll(RegExp(r'\s+'), '') ?? '';
+    final bank = bankInfo['bank_name']?.toString() ?? '';
+    final holder = bankInfo['account_holder']?.toString() ?? '';
+    if (acc == '0721100912006') return true;
+    final combined = '$bank $holder'.trim();
+    if (combined.isEmpty) return false;
+    final pattern = RegExp(
+      r'ZALO\s*PAY|\bZION\b|\bMOMO\b|M[_\s-]?SERVICE|DICH\s*VU\s*DI\s*DONG\s*TRUC\s*TUYEN|\bVNPAY\b|SHOPEE\s*PAY|\bAIRPAY\b|\bPAYOO\b|\bVIETTEL\s*(?:MONEY|PAY)\b|\bVNPT\s*(?:MONEY|PAY)\b|\bNGAN\s*LUONG\b|\bONEPAY\b|\bFOXPAY\b',
+      caseSensitive: false,
+    );
+    return pattern.hasMatch(combined);
+  }
+
   void _showRefundModal(TicketModel ticket) {
     final noteController = TextEditingController();
     final accountController = TextEditingController();
@@ -425,11 +462,39 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
           }
 
           final originalPrice = ticket.originalPrice ?? ticket.price ?? 0.0;
-          final actualPaid = (previewData != null && previewData!['paid_amount'] != null)
-              ? (double.tryParse(previewData!['paid_amount'].toString()) ?? ticket.price ?? originalPrice)
-              : (ticket.price ?? originalPrice);
-          final discountAmount = originalPrice > actualPaid ? originalPrice - actualPaid : 0.0;
+          double actualPaid = ticket.price ?? originalPrice;
+          if (actualPaid <= 0 || actualPaid == originalPrice) {
+            final subtotal = ticket.orderSubtotal ?? 0.0;
+            final orderDiscount = ticket.orderDiscountAmount ?? 0.0;
+            final orderTotal = ticket.orderTotalAmount ?? 0.0;
+            if (subtotal > 0 && orderDiscount > 0 && originalPrice > 0) {
+              final ticketDiscount = ((originalPrice / subtotal) * orderDiscount).roundToDouble();
+              actualPaid = (originalPrice - ticketDiscount).clamp(0.0, double.infinity);
+            } else if (orderTotal > 0 && orderTotal < originalPrice) {
+              actualPaid = orderTotal;
+            }
+            if (orderTotal > 0 && actualPaid > orderTotal) {
+              actualPaid = orderTotal;
+            }
+          }
+          if (previewData != null && previewData!['paid_amount'] != null) {
+            actualPaid = double.tryParse(previewData!['paid_amount'].toString()) ?? actualPaid;
+          }
+          final discountAmount = (ticket.discountAllocated != null && ticket.discountAllocated! > 0)
+              ? ticket.discountAllocated!
+              : (originalPrice > actualPaid ? originalPrice - actualPaid : 0.0);
           final isEligible = previewData == null || previewData!['eligible'] == true;
+          final proposedRefund = previewData != null && previewData!['refund_amount'] != null
+              ? (double.tryParse(previewData!['refund_amount'].toString()) ?? actualPaid)
+              : actualPaid;
+          final originalBankInfo = previewData?['original_bank_info'] is Map
+              ? Map<String, dynamic>.from(previewData!['original_bank_info'] as Map)
+              : null;
+          final paidViaIntermediary = previewData?['paid_via_intermediary'] == true ||
+              _isIntermediaryBankInfo(originalBankInfo);
+          final requiresManualBankInput =
+              ((previewData?['requires_bank_info'] == true) || paidViaIntermediary) &&
+              proposedRefund > 0;
           final currencyFormat = NumberFormat.currency(locale: 'vi_VN', symbol: 'đ', decimalDigits: 0);
 
           return Container(
@@ -902,7 +967,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                         ),
                         const SizedBox(height: 16),
 
-                        // 4. Bank Information Section
+                        // 4. Bank Information Section (Required only when requires_bank_info == true; optional otherwise)
                         Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
@@ -913,21 +978,41 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Row(
+                              Row(
                                 children: [
-                                  Text(
-                                    'Tài khoản ngân hàng nhận tiền hoàn ',
-                                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                                  Expanded(
+                                    child: Text(
+                                      requiresManualBankInput
+                                          ? 'Tài khoản ngân hàng cá nhân nhận tiền hoàn'
+                                          : 'Tài khoản ngân hàng nhận tiền hoàn (Tùy chọn)',
+                                      style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                                    ),
                                   ),
-                                  Text('*', style: TextStyle(color: Color(0xFFF43F5E), fontSize: 13, fontWeight: FontWeight.bold)),
+                                  if (requiresManualBankInput)
+                                    const Text(' *', style: TextStyle(color: Color(0xFFF43F5E), fontSize: 13, fontWeight: FontWeight.bold)),
                                 ],
                               ),
+                              if (requiresManualBankInput) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF59E0B).withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+                                  ),
+                                  child: const Text(
+                                    'Giao dịch thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc thiếu thông tin nguồn không thể tự động hoàn về ví. Vui lòng nhập đầy đủ số tài khoản ngân hàng cá nhân của bạn.',
+                                    style: TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5, height: 1.35),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 10),
 
                               // Bank Picker Trigger
                               InkWell(
                                 onTap: () {
-                                  _showBankPickerDialog(context, (bank) {
+                                  showBankPickerSheet(context, (bank) {
                                     setModalState(() => selectedBank = bank);
                                   });
                                 },
@@ -945,7 +1030,9 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                                       const SizedBox(width: 10),
                                       Expanded(
                                         child: Text(
-                                          selectedBank != null ? selectedBank!.displayName : '-- Chọn ngân hàng * --',
+                                          selectedBank != null
+                                              ? selectedBank!.displayName
+                                              : (requiresManualBankInput ? '-- Chọn ngân hàng * --' : '-- Chọn ngân hàng (Tùy chọn) --'),
                                           style: TextStyle(
                                             color: selectedBank != null ? const Color(0xFFF5EBDD) : const Color(0xFF8B9CB5),
                                             fontSize: 13,
@@ -973,11 +1060,11 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                                   controller: accountController,
                                   keyboardType: TextInputType.number,
                                   style: const TextStyle(color: Colors.white, fontSize: 13),
-                                  decoration: const InputDecoration(
-                                    hintText: 'Số tài khoản *',
-                                    hintStyle: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                                  decoration: InputDecoration(
+                                    hintText: requiresManualBankInput ? 'Số tài khoản *' : 'Số tài khoản (Tùy chọn)',
+                                    hintStyle: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
                                     border: InputBorder.none,
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                   ),
                                 ),
                               ),
@@ -1002,11 +1089,13 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                                     }),
                                   ],
                                   style: const TextStyle(color: Colors.white, fontSize: 13),
-                                  decoration: const InputDecoration(
-                                    hintText: 'Tên chủ tài khoản (viết hoa không dấu) *',
-                                    hintStyle: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                                  decoration: InputDecoration(
+                                    hintText: requiresManualBankInput
+                                        ? 'Tên chủ tài khoản (viết hoa không dấu) *'
+                                        : 'Tên chủ tài khoản (Tùy chọn)',
+                                    hintStyle: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
                                     border: InputBorder.none,
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                   ),
                                 ),
                               ),
@@ -1046,25 +1135,27 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                           onPressed: (isSubmitting || previewLoading || !isEligible)
                               ? null
                               : () async {
-                                  if (selectedBank == null) {
+                                  final acc = accountController.text.trim();
+                                  final accName = accountNameController.text.trim();
+                                  final note = noteController.text.trim();
+                                  final hasAnyBankField = selectedBank != null || acc.isNotEmpty || accName.isNotEmpty;
+                                  final hasFullBankInfo = selectedBank != null && acc.isNotEmpty && accName.isNotEmpty;
+
+                                  if (requiresManualBankInput && !hasFullBankInfo) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
-                                        content: Text('Vui lòng chọn ngân hàng nhận tiền hoàn'),
-                                        backgroundColor: AppColors.error,
+                                        content: Text('Đơn hàng thanh toán qua ví điện tử / cổng trung gian (như ZaloPay) hoặc chưa có STK nguồn. Vui lòng nhập đầy đủ Ngân hàng, Số tài khoản và Tên chủ tài khoản cá nhân!'),
+                                        backgroundColor: Color(0xFFEF4444),
                                       ),
                                     );
                                     return;
                                   }
 
-                                  final acc = accountController.text.trim();
-                                  final accName = accountNameController.text.trim();
-                                  final note = noteController.text.trim();
-
-                                  if (acc.isEmpty || accName.isEmpty) {
+                                  if (hasAnyBankField && !hasFullBankInfo) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
-                                        content: Text('Vui lòng nhập đầy đủ số tài khoản và tên chủ tài khoản'),
-                                        backgroundColor: AppColors.error,
+                                        content: Text('Nếu muốn nhận tiền qua tài khoản khác, vui lòng điền đầy đủ cả 3 thông tin: Ngân hàng, Số tài khoản và Tên chủ tài khoản!'),
+                                        backgroundColor: Color(0xFFEF4444),
                                       ),
                                     );
                                     return;
@@ -1074,7 +1165,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
                                         content: Text('Vui lòng nhập ghi chú chi tiết khi chọn lý do "Khác"'),
-                                        backgroundColor: AppColors.error,
+                                        backgroundColor: Color(0xFFEF4444),
                                       ),
                                     );
                                     return;
@@ -1085,11 +1176,12 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
 
                                   final res = await RefundsService().submitRefundRequest(
                                     ticketId: ticket.ticketId,
+                                    orderId: ticket.orderId,
                                     reason: selectedReason,
                                     customerNote: note,
-                                    bankName: selectedBank!.displayName,
-                                    bankAccountNumber: acc,
-                                    bankAccountName: accName.toUpperCase(),
+                                    bankName: hasFullBankInfo ? selectedBank!.displayName : null,
+                                    bankAccountNumber: hasFullBankInfo ? acc : null,
+                                    bankAccountName: hasFullBankInfo ? accName.toUpperCase() : null,
                                   );
 
                                   setModalState(() => isSubmitting = false);
@@ -1102,10 +1194,10 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                                     ),
                                   );
 
-                                  if (ctx.mounted) {
+                                  if (ctx.mounted && res['success'] == true) {
                                     Navigator.pop(ctx);
                                   }
-                                  if (mounted) {
+                                  if (mounted && res['success'] == true) {
                                     _loadTicket();
                                   }
                                 },
@@ -1164,113 +1256,112 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
     );
   }
 
-  void _showBankPickerDialog(BuildContext context, ValueChanged<BankItem> onSelected) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        String search = '';
-        return StatefulBuilder(
-          builder: (context, setPickerState) {
-            final filtered = vietnameseBanks.where((b) {
-              final q = search.toLowerCase().trim();
-              if (q.isEmpty) return true;
-              return b.shortName.toLowerCase().contains(q) ||
-                  b.code.toLowerCase().contains(q) ||
-                  b.fullName.toLowerCase().contains(q);
-            }).toList();
+  void _showCancelFreeTicketModal(TicketModel ticket) {
+    final reasonController = TextEditingController();
+    bool isCancelling = false;
 
-            return Container(
-              height: MediaQuery.of(context).size.height * 0.75,
-              decoration: const BoxDecoration(
-                color: Color(0xFF0F172A),
-                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                border: Border(top: BorderSide(color: Colors.white12)),
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: const Color(0xFF0F172A),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+              side: const BorderSide(color: Colors.white12),
+            ),
+            title: const Row(
+              children: [
+                Icon(Icons.error_outline, color: Color(0xFFF43F5E)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Xác nhận hủy vé miễn phí',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Bạn có chắc chắn muốn hủy vé ${ticket.ticketCode} cho sự kiện ${ticket.eventName} không?',
+                  style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+                  ),
+                  child: const Text(
+                    'Lưu ý: Vé sau khi hủy sẽ không thể khôi phục lại. Chỗ của bạn sẽ được giải phóng cho khán giả khác.',
+                    style: TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF070D1E),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: TextField(
+                    controller: reasonController,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: 'Lý do hủy (không bắt buộc)...',
+                      hintStyle: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: isCancelling ? null : () => Navigator.pop(ctx),
+                child: const Text('Giữ lại vé', style: TextStyle(color: Color(0xFFCBD5E1))),
               ),
-              child: Column(
-                children: [
-                  const SizedBox(height: 12),
-                  Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2)),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Chọn ngân hàng thụ hưởng',
-                          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, color: Colors.white70, size: 20),
-                          onPressed: () => Navigator.pop(ctx),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF16254F),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      child: TextField(
-                        autofocus: false,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                        decoration: const InputDecoration(
-                          hintText: 'Tìm kiếm ngân hàng (VCB, MB, Techcombank...)',
-                          hintStyle: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-                          prefixIcon: Icon(Icons.search, color: Color(0xFF8B9CB5), size: 18),
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        ),
-                        onChanged: (val) => setPickerState(() => search = val),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, __) => const Divider(color: Colors.white10, height: 1),
-                      itemBuilder: (context, index) {
-                        final bank = filtered[index];
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          title: Text(
-                            bank.shortName,
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                          subtitle: Text(
-                            '${bank.code} - ${bank.fullName}',
-                            style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 11),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white24, size: 13),
-                          onTap: () {
-                            onSelected(bank);
-                            Navigator.pop(ctx);
-                          },
+              ElevatedButton(
+                onPressed: isCancelling
+                    ? null
+                    : () async {
+                        setDialogState(() => isCancelling = true);
+                        final messenger = ScaffoldMessenger.of(context);
+                        final res = await TicketsService().cancelFreeTicket(
+                          ticket.ticketId,
+                          reason: reasonController.text,
                         );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(res['message'] ?? 'Đã xử lý hủy vé'),
+                            backgroundColor: res['success'] == true ? const Color(0xFF22C55E) : AppColors.error,
+                          ),
+                        );
+                        if (mounted && res['success'] == true) {
+                          _loadTicket();
+                        }
                       },
-                    ),
-                  ),
-                ],
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFE11D48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                child: Text(
+                  isCancelling ? 'Đang hủy...' : 'Xác nhận hủy vé',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
               ),
-            );
-          },
-        );
-      },
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1529,7 +1620,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
               ),
             ),
 
-            // Action Buttons
+            // Action Buttons (aligned with Web TicketDetailPage)
             if (ticket.isUsed) ...[
               const SizedBox(height: 16),
               ElevatedButton.icon(
@@ -1551,7 +1642,64 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
               ),
             ],
 
-            if (ticket.isValid && !ticket.isUsed && !ticket.isRefundPending) ...[
+            if (_refundRequest != null && _refundRequest!.needsPayoutInfo && !ticket.isRefunded) ...[
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: () => showRefundDetailSheet(
+                  context,
+                  refund: _refundRequest!,
+                  fallbackBuyerName: ticket.buyerName,
+                  fallbackOrderCode: ticket.orderCode,
+                  onUpdated: _loadTicket,
+                ),
+                icon: const Icon(Icons.account_balance_outlined, color: Color(0xFF070D1E)),
+                label: const Text(
+                  'Cung cấp số tài khoản nhận tiền hoàn 100%',
+                  style: TextStyle(color: Color(0xFF070D1E), fontWeight: FontWeight.bold),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF59E0B),
+                  minimumSize: const Size(double.infinity, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ],
+
+            if (_refundRequest != null || ticket.isRefundPending || ticket.isRefunded) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _refundRequest != null
+                    ? () => showRefundDetailSheet(
+                          context,
+                          refund: _refundRequest!,
+                          fallbackBuyerName: ticket.buyerName,
+                          fallbackOrderCode: ticket.orderCode,
+                          onUpdated: _loadTicket,
+                        )
+                    : _loadRefundRequest,
+                icon: const Icon(Icons.replay, color: Color(0xFFE6C17A), size: 18),
+                label: const Text('Xem chi tiết hoàn tiền', style: TextStyle(color: Color(0xFFE6C17A), fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: const Color(0xFFE6C17A).withValues(alpha: 0.5)),
+                  minimumSize: const Size(double.infinity, 46),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ],
+
+            if (ticket.canCancelFreeTicket) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: () => _showCancelFreeTicketModal(ticket),
+                icon: const Icon(Icons.close, color: Color(0xFFF43F5E), size: 18),
+                label: const Text('Hủy vé miễn phí', style: TextStyle(color: Color(0xFFF43F5E), fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: const Color(0xFFF43F5E).withValues(alpha: 0.45)),
+                  minimumSize: const Size(double.infinity, 46),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ] else if (ticket.canRequestRefund) ...[
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: () => _showRefundModal(ticket),
@@ -1561,6 +1709,38 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                   side: BorderSide(color: const Color(0xFFE6C17A).withValues(alpha: 0.5)),
                   minimumSize: const Size(double.infinity, 46),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ] else if (ticket.isFreeOrDiscounted && ticket.isValid && !ticket.isUsed && !ticket.isMoreThan2HoursBeforeSession) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.03),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: const Text(
+                  'Vé miễn phí chỉ có thể hủy trước giờ bắt đầu sự kiện ít nhất 2 giờ.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                ),
+              ),
+            ] else if (!ticket.isZeroAmountOrFree && ticket.isOrderPaid && ticket.isValid && !ticket.isUsed && !ticket.isRefundAllowedByPolicy) ...[
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.03),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: const Text(
+                  'Vé không hỗ trợ hoàn hủy theo chính sách của sự kiện.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                 ),
               ),
             ],
