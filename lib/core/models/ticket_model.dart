@@ -30,14 +30,54 @@ class TicketVenueModel {
     );
   }
 
+  static String cleanAndFormatVenueParts({
+    String? name,
+    String? addressLine,
+    String? ward,
+    String? district,
+    String? city,
+  }) {
+    final parts = <String>[];
+    void addUnique(String? value) {
+      final cleaned = value?.trim() ?? '';
+      if (cleaned.isEmpty) return;
+      final lower = cleaned.toLowerCase();
+      if (!parts.any((p) => p.toLowerCase().contains(lower))) {
+        parts.add(cleaned);
+      }
+    }
+
+    final n = name?.trim() ?? '';
+    final addr = addressLine?.trim() ?? '';
+    if (n.isNotEmpty) parts.add(n);
+    if (addr.isNotEmpty && !parts.any((p) => p.toLowerCase().contains(addr.toLowerCase()))) {
+      parts.add(addr);
+    }
+    addUnique(ward);
+    addUnique(district);
+    addUnique(city);
+
+    return parts.join(', ');
+  }
+
   String get summary {
-    final parts = [name, addressLine, ward, district, city].where((e) => e != null && e.isNotEmpty).toList();
-    return parts.isNotEmpty ? parts.join(', ') : 'TP. Hồ Chí Minh';
+    final formatted = cleanAndFormatVenueParts(
+      name: name,
+      addressLine: addressLine,
+      ward: ward,
+      district: district,
+      city: city,
+    );
+    return formatted.isNotEmpty ? formatted : 'TP. Hồ Chí Minh';
   }
 
   String get fullAddress {
-    final parts = [addressLine, ward, district, city].where((e) => e != null && e.isNotEmpty).toList();
-    return parts.isNotEmpty ? parts.join(', ') : '';
+    return cleanAndFormatVenueParts(
+      addressLine: addressLine,
+      ward: ward,
+      district: district,
+      city: city,
+    );
   }
 }
 
@@ -55,6 +95,10 @@ class TicketModel {
   final String? sessionName;
   final String? sessionTime;
   final String? sessionEndTime;
+  final String? sessionStatus;
+  final Map<String, dynamic>? rescheduleResponse;
+  final List<dynamic> rescheduleHistory;
+  final bool hasPendingRescheduleResponse;
   final String? checkinStartTime;
   final String status;
   final String? checkInStatus;
@@ -102,6 +146,10 @@ class TicketModel {
     this.sessionName,
     this.sessionTime,
     this.sessionEndTime,
+    this.sessionStatus,
+    this.rescheduleResponse,
+    this.rescheduleHistory = const [],
+    this.hasPendingRescheduleResponse = false,
     this.checkinStartTime,
     required this.status,
     this.checkInStatus,
@@ -321,6 +369,16 @@ class TicketModel {
       sessionName: _nonEmptyString(sess?['name']) ?? _nonEmptyString(sess?['session_name']) ?? _nonEmptyString(json['session_name']),
       sessionTime: _nonEmptyString(sess?['start_time']) ?? _nonEmptyString(json['session_start_time']) ?? _nonEmptyString(json['sessionTime']),
       sessionEndTime: _nonEmptyString(sess?['end_time']) ?? _nonEmptyString(json['session_end_time']),
+      sessionStatus: _nonEmptyString(sess?['status']) ?? _nonEmptyString(json['session_status']),
+      rescheduleResponse: json['reschedule_response'] is Map
+          ? Map<String, dynamic>.from(json['reschedule_response'] as Map)
+          : null,
+      rescheduleHistory: json['reschedule_history'] is List
+          ? List<dynamic>.from(json['reschedule_history'] as List)
+          : const [],
+      hasPendingRescheduleResponse: json['has_pending_reschedule_response'] == true ||
+          ((json['reschedule_response'] is Map) &&
+              (json['reschedule_response']['response_status']?.toString().toUpperCase() == 'PENDING')),
       checkinStartTime: _nonEmptyString(sess?['checkin_start_time']) ?? _nonEmptyString(json['checkin_start_time']),
       status: _nonEmptyString(json['status'])?.toUpperCase() ?? 'VALID',
       checkInStatus: _nonEmptyString(json['check_in_status'])?.toUpperCase(),
@@ -369,6 +427,35 @@ class TicketModel {
           status == 'REFUND_PROCESSING' ||
           eventStatus == 'CANCELLED');
   bool get isRefundRequested => isRefundPending;
+  String get rescheduleResponseStatus =>
+      rescheduleResponse?['response_status']?.toString().trim().toUpperCase() ?? '';
+
+  bool get isReschedulePending => rescheduleResponseStatus == 'PENDING';
+
+  bool get shouldShowRescheduleNotice =>
+      rescheduleResponse != null &&
+      rescheduleResponseStatus != 'ACCEPTED' &&
+      rescheduleResponseStatus != 'REFUND_REQUESTED';
+
+  bool get isSessionEnded {
+    final raw = sessionEndTime ?? sessionTime;
+    if (raw == null || raw.isEmpty) return false;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return false;
+    return !parsed.toLocal().isAfter(DateTime.now());
+  }
+
+  bool get canReviewEvent =>
+      (isUsed || isSessionEnded || eventStatus == 'COMPLETED') &&
+      !isCancelled &&
+      !isRefunded &&
+      !isRefundPending;
+
+  bool get isSessionPostponed => (sessionStatus ?? '').toUpperCase() == 'POSTPONED';
+  bool get hasPendingRescheduleChoice =>
+      hasPendingRescheduleResponse ||
+      ((rescheduleResponse?['response_status']?.toString().toUpperCase()) == 'PENDING');
+  bool get canCheckInByReschedule => !(isSessionPostponed && hasPendingRescheduleChoice);
   bool get isValid =>
       (status == 'VALID' || status == 'AVAILABLE' || status == 'ACTIVE') &&
       !isUsed &&
@@ -457,7 +544,7 @@ class TicketModel {
   String get formattedSessionTime {
     if (sessionTime == null) return 'Sắp diễn ra';
     try {
-      final date = DateTime.parse(sessionTime!);
+      final date = DateTime.parse(sessionTime!).toLocal();
       return DateFormat('HH:mm • dd/MM/yyyy').format(date);
     } catch (_) {
       return sessionTime!;
@@ -467,7 +554,7 @@ class TicketModel {
   String get formattedCheckInTime {
     if (checkInTime == null) return '';
     try {
-      final date = DateTime.parse(checkInTime!);
+      final date = DateTime.parse(checkInTime!).toLocal();
       return DateFormat('HH:mm • dd/MM/yyyy').format(date);
     } catch (_) {
       return checkInTime!;
@@ -521,6 +608,10 @@ class TicketModel {
       sessionName: sessionName,
       sessionTime: sessionTime,
       sessionEndTime: sessionEndTime,
+      sessionStatus: sessionStatus,
+      rescheduleResponse: rescheduleResponse,
+      rescheduleHistory: rescheduleHistory,
+      hasPendingRescheduleResponse: hasPendingRescheduleResponse,
       checkinStartTime: checkinStartTime,
       status: status ?? this.status,
       checkInStatus: checkInStatus ?? this.checkInStatus,
@@ -532,9 +623,21 @@ class TicketModel {
       buyerName: buyerName,
       buyerEmail: buyerEmail,
       buyerPhone: buyerPhone,
+      orderId: orderId,
       orderCode: orderCode,
+      orderStatus: orderStatus,
+      orderCreatedAt: orderCreatedAt,
+      orderSubtotal: orderSubtotal,
+      orderDiscountAmount: orderDiscountAmount,
+      orderTotalAmount: orderTotalAmount,
+      paymentStatus: paymentStatus,
+      paidAt: paidAt,
+      createdAt: createdAt,
+      ticketSource: ticketSource,
+      eventStatus: eventStatus,
       price: price,
       originalPrice: originalPrice,
+      discountAllocated: discountAllocated,
       checkInTime: checkInTime ?? this.checkInTime,
       checkinMethod: checkinMethod ?? this.checkinMethod,
       checkedInByName: checkedInByName ?? this.checkedInByName,

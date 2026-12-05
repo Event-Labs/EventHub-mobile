@@ -179,6 +179,21 @@ class RefundsService {
   factory RefundsService() => _instance;
   RefundsService._internal();
 
+  static bool isIntermediaryBankInfo(Map<String, dynamic>? bankInfo) {
+    if (bankInfo == null) return false;
+    final acc = bankInfo['account_number']?.toString().replaceAll(RegExp(r'\s+'), '') ?? '';
+    final bank = bankInfo['bank_name']?.toString() ?? '';
+    final holder = bankInfo['account_holder']?.toString() ?? '';
+    if (acc == '0721100912006') return true;
+    final combined = '$bank $holder'.trim();
+    if (combined.isEmpty) return false;
+    final pattern = RegExp(
+      r'ZALO\s*PAY|\bZION\b|\bMOMO\b|M[_\s-]?SERVICE|DICH\s*VU\s*DI\s*DONG\s*TRUC\s*TUYEN|\bVNPAY\b|SHOPEE\s*PAY|\bAIRPAY\b|\bPAYOO\b|\bVIETTEL\s*(?:MONEY|PAY)\b|\bVNPT\s*(?:MONEY|PAY)\b|\bNGAN\s*LUONG\b|\bONEPAY\b|\bFOXPAY\b',
+      caseSensitive: false,
+    );
+    return pattern.hasMatch(combined);
+  }
+
   Future<Map<String, dynamic>> getRefundPreview({String? ticketId, String? orderId}) async {
     final Map<String, String> queryParams = {};
     if (ticketId != null) queryParams['ticket_id'] = ticketId;

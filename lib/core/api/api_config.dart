@@ -97,6 +97,11 @@ class ApiConfig {
   static String cancelFreeTicket(String ticketId) => '/tickets/$ticketId/cancel';
   static String ticketDownload(String ticketId) => '/tickets/$ticketId/download';
 
+  // Rescheduling (Customer)
+  static const String myRescheduleResponses = '/reschedules/my-responses';
+  static String acceptReschedule(String responseId) => '/reschedules/responses/$responseId/accept';
+  static String refundReschedule(String responseId) => '/reschedules/responses/$responseId/refund';
+
   // Refunds
   static const String refunds = '/refunds';
   static const String refundPreview = '/refunds/preview';
