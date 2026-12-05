@@ -784,7 +784,8 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
     final bool isVerified = verifyResult['success'] == true && current != null;
     final bool isAlreadyCheckedIn = current != null && (current.isUsed || _justCheckedIn);
     final bool isUsedWarning = current != null && current.isUsed && !_justCheckedIn;
-    final bool canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn;
+    final bool isRescheduleBlocked = current != null && !current.canCheckInByReschedule;
+    final bool canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn && !isRescheduleBlocked;
 
     final Color primaryColor = _justCheckedIn
         ? const Color(0xFF22C55E)
@@ -889,7 +890,9 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                                       : 'Vé đã được check-in trước đó')
                                   : (canCheckIn
                                       ? 'Nhấn nút bên dưới để xác nhận vào cổng'
-                                      : (verifyResult['message'] ?? (current != null ? current.formattedStatus : 'Vé không hợp lệ!')))),
+                                      : (isRescheduleBlocked
+                                          ? 'Phiên đã dời lịch — Khách chưa xác nhận lịch mới'
+                                          : (verifyResult['message']?.toString() ?? (current != null ? current.formattedStatus : 'Vé không hợp lệ!'))))),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1225,7 +1228,7 @@ class _QrScannerPageState extends State<QrScannerPage> with SingleTickerProvider
                         final current = _activeTicket;
                         final isAlreadyCheckedIn = current != null && (current.isUsed || _justCheckedIn);
                         final isUsedWarning = current != null && current.isUsed && !_justCheckedIn;
-                        final canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn;
+                        final canCheckIn = current != null && current.isValid && !isAlreadyCheckedIn && current.canCheckInByReschedule;
 
                         final Color frameColor = _isProcessing
                             ? AppColors.primaryContainer

@@ -52,10 +52,63 @@ class TicketsService {
 
   Future<TicketModel?> getTicketDetail(String ticketId) async {
     final response = await ApiClient().get(ApiConfig.ticketDetail(ticketId));
-    if (response['success'] == true && response['data'] != null) {
-      return TicketModel.fromJson(response['data']);
+    if (response['success'] == true && response['data'] is Map) {
+      return TicketModel.fromJson(Map<String, dynamic>.from(response['data'] as Map));
     }
     return null;
+  }
+
+  Future<List<Map<String, dynamic>>> getMyRescheduleResponses({String? status}) async {
+    final Map<String, String> queryParams = {};
+    if (status != null && status.isNotEmpty) {
+      queryParams['status'] = status;
+    }
+    final response = await ApiClient().get(ApiConfig.myRescheduleResponses, queryParams: queryParams);
+    if (response['success'] == true && response['data'] is List) {
+      return (response['data'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>> acceptReschedule(
+    String responseId, {
+    String? chosenSessionSeatId,
+    String? note,
+  }) async {
+    final payload = <String, dynamic>{
+      if (chosenSessionSeatId != null && chosenSessionSeatId.isNotEmpty) 'chosen_session_seat_id': chosenSessionSeatId,
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    };
+    final response = await ApiClient().post(ApiConfig.acceptReschedule(responseId), payload);
+    return {
+      'success': response['success'] == true,
+      'message': response['message']?.toString() ?? (response['success'] == true ? 'Đã xác nhận lịch mới.' : 'Không thể xác nhận lịch mới.'),
+      'data': response['data'],
+    };
+  }
+
+  Future<Map<String, dynamic>> requestRescheduleRefund(
+    String responseId, {
+    String? bankName,
+    String? bankAccountNumber,
+    String? bankAccountName,
+    String? note,
+  }) async {
+    final payload = <String, dynamic>{
+      if (bankName != null && bankName.trim().isNotEmpty) 'bank_name': bankName.trim(),
+      if (bankAccountNumber != null && bankAccountNumber.trim().isNotEmpty) 'bank_account_number': bankAccountNumber.trim(),
+      if (bankAccountName != null && bankAccountName.trim().isNotEmpty) 'bank_account_name': bankAccountName.trim(),
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    };
+    final response = await ApiClient().post(ApiConfig.refundReschedule(responseId), payload);
+    return {
+      'success': response['success'] == true,
+      'message': response['message']?.toString() ?? (response['success'] == true ? 'Đã gửi yêu cầu hoàn tiền.' : 'Không thể gửi yêu cầu hoàn tiền.'),
+      'data': response['data'],
+    };
   }
 
   Future<Map<String, dynamic>> cancelFreeTicket(String ticketId, {String? reason}) async {

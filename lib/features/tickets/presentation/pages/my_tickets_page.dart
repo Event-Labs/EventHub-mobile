@@ -5,6 +5,7 @@ import '../../../../core/api/tickets_service.dart';
 import '../../../auth/presentation/pages/login_page.dart';
 import '../../../../core/models/ticket_model.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../feedback/presentation/pages/feedback_page.dart';
 import 'ticket_detail_page.dart';
 
 class MyTicketsPage extends StatefulWidget {
@@ -370,8 +371,24 @@ class _MyTicketsPageState extends State<MyTicketsPage> {
     );
   }
 
+  ({String label, Color color})? _rescheduleBadgeMeta(TicketModel ticket) {
+    switch (ticket.rescheduleResponseStatus) {
+      case 'PENDING':
+        return (label: 'Dời lịch · Chờ xác nhận', color: const Color(0xFFF59E0B));
+      case 'ACCEPTED':
+        return (label: 'Đã dời lịch · Đã xác nhận', color: const Color(0xFF38BDF8));
+      case 'REFUND_REQUESTED':
+        return (label: 'Dời lịch · Yêu cầu hoàn tiền', color: const Color(0xFFA78BFA));
+      case 'EXPIRED':
+        return (label: 'Đã dời lịch · Đã bảo lưu vé', color: const Color(0xFF34D399));
+      default:
+        return null;
+    }
+  }
+
   Widget _buildTicketCard(TicketModel ticket) {
     final statusColor = ticket.statusColor;
+    final rescheduleMeta = _rescheduleBadgeMeta(ticket);
 
     return GestureDetector(
       onTap: () {
@@ -406,20 +423,42 @@ class _MyTicketsPageState extends State<MyTicketsPage> {
                 children: [
                   // Top badge & Price
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: statusColor.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: statusColor.withValues(alpha: 0.4)),
-                        ),
-                        child: Text(
-                          ticket.formattedStatus.toUpperCase(),
-                          style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: statusColor.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: statusColor.withValues(alpha: 0.4)),
+                              ),
+                              child: Text(
+                                ticket.formattedStatus.toUpperCase(),
+                                style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                            if (rescheduleMeta != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: rescheduleMeta.color.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: rescheduleMeta.color.withValues(alpha: 0.4)),
+                                ),
+                                child: Text(
+                                  rescheduleMeta.label,
+                                  style: TextStyle(color: rescheduleMeta.color, fontSize: 10, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         ticket.formattedPrice,
                         style: const TextStyle(color: Color(0xFFE6C17A), fontSize: 15, fontWeight: FontWeight.bold),
@@ -482,6 +521,49 @@ class _MyTicketsPageState extends State<MyTicketsPage> {
                       ),
                     ],
                   ),
+                  if (ticket.canReviewEvent) ...[
+                    const SizedBox(height: 10),
+                    const Divider(color: Colors.white10, height: 1),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Đã tham gia',
+                          style: TextStyle(color: Color(0xFFE6C17A), fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                        InkWell(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => FeedbackPage(initialEventId: ticket.eventId),
+                              ),
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(18),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(colors: [Color(0xFFC99A47), Color(0xFFE6C17A)]),
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.star_rounded, color: Color(0xFF070D1E), size: 14),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Đánh giá sự kiện',
+                                  style: TextStyle(color: Color(0xFF070D1E), fontSize: 11, fontWeight: FontWeight.bold),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

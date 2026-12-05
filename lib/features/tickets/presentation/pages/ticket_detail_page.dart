@@ -13,6 +13,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/app_background.dart';
 import '../../../feedback/presentation/pages/feedback_page.dart';
 import '../../../refunds/presentation/widgets/refund_detail_sheet.dart';
+import '../widgets/reschedule_action_sheets.dart';
 
 class TicketDetailPage extends StatefulWidget {
   final String ticketId;
@@ -42,16 +43,20 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
     if (_ticket == null) {
       _loadTicket();
     } else {
-      _loadRefundRequest();
+      _loadTicket(silent: true);
     }
   }
 
-  Future<void> _loadTicket() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadTicket({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _isLoading = true);
+    }
     final detail = await TicketsService().getTicketDetail(widget.ticketId);
     if (mounted) {
       setState(() {
-        _ticket = detail;
+        if (detail != null && detail.ticketId.isNotEmpty) {
+          _ticket = detail;
+        }
         _isLoading = false;
       });
     }
@@ -339,10 +344,10 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF06B6D4).withValues(alpha: 0.15),
+                    color: AppColors.primaryContainer.withValues(alpha: 0.15),
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.alarm_on, color: Color(0xFF06B6D4), size: 24),
+                  child: const Icon(Icons.alarm_on, color: AppColors.primaryContainer, size: 24),
                 ),
                 const SizedBox(width: 14),
                 const Expanded(
@@ -369,9 +374,39 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                 children: [
                   Text(ticket.eventName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
                   const SizedBox(height: 6),
-                  Text('⏰ Thời gian: ${ticket.formattedSessionTime}', style: const TextStyle(color: Color(0xFFE6C17A), fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text('📍 Địa điểm: ${ticket.venue?.summary ?? "Tại sự kiện"}', style: const TextStyle(color: Color(0xFFB0CADD), fontSize: 12)),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(Icons.access_time, color: Color(0xFFE6C17A), size: 15),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Thời gian: ${ticket.formattedSessionTime}',
+                          style: const TextStyle(color: Color(0xFFE6C17A), fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(Icons.location_on, color: Color(0xFFB0CADD), size: 15),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Địa điểm: ${ticket.venue?.summary ?? "Tại sự kiện"}',
+                          style: const TextStyle(color: Color(0xFFB0CADD), fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -403,21 +438,6 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
         ),
       ),
     );
-  }
-
-  static bool _isIntermediaryBankInfo(Map<String, dynamic>? bankInfo) {
-    if (bankInfo == null) return false;
-    final acc = bankInfo['account_number']?.toString().replaceAll(RegExp(r'\s+'), '') ?? '';
-    final bank = bankInfo['bank_name']?.toString() ?? '';
-    final holder = bankInfo['account_holder']?.toString() ?? '';
-    if (acc == '0721100912006') return true;
-    final combined = '$bank $holder'.trim();
-    if (combined.isEmpty) return false;
-    final pattern = RegExp(
-      r'ZALO\s*PAY|\bZION\b|\bMOMO\b|M[_\s-]?SERVICE|DICH\s*VU\s*DI\s*DONG\s*TRUC\s*TUYEN|\bVNPAY\b|SHOPEE\s*PAY|\bAIRPAY\b|\bPAYOO\b|\bVIETTEL\s*(?:MONEY|PAY)\b|\bVNPT\s*(?:MONEY|PAY)\b|\bNGAN\s*LUONG\b|\bONEPAY\b|\bFOXPAY\b',
-      caseSensitive: false,
-    );
-    return pattern.hasMatch(combined);
   }
 
   void _showRefundModal(TicketModel ticket) {
@@ -491,7 +511,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
               ? Map<String, dynamic>.from(previewData!['original_bank_info'] as Map)
               : null;
           final paidViaIntermediary = previewData?['paid_via_intermediary'] == true ||
-              _isIntermediaryBankInfo(originalBankInfo);
+              RefundsService.isIntermediaryBankInfo(originalBankInfo);
           final requiresManualBankInput =
               ((previewData?['requires_bank_info'] == true) || paidViaIntermediary) &&
               proposedRefund > 0;
@@ -1530,64 +1550,103 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                       ],
                     ),
 
-                    // QR Code Section
+                    // QR Code Section (matching Web: show QR only when valid; otherwise show status message)
                     Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(20),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: AppColors.primaryContainer.withValues(alpha: 0.2),
-                                  blurRadius: 20,
-                                ),
-                              ],
-                            ),
-                            child: QrImageView(
-                              data: ticket.qrPayload,
-                              version: QrVersions.auto,
-                              size: 210,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          GestureDetector(
-                            onTap: () => _copyToClipboard(ticket.ticketCode),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
+                      child: ticket.isValid
+                          ? Column(
                               children: [
-                                Text(
-                                  ticket.ticketCode,
-                                  style: const TextStyle(
+                                Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
                                     color: Colors.white,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 2,
-                                    fontFamily: 'monospace',
+                                    borderRadius: BorderRadius.circular(20),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppColors.primaryContainer.withValues(alpha: 0.2),
+                                        blurRadius: 20,
+                                      ),
+                                    ],
+                                  ),
+                                  child: QrImageView(
+                                    data: ticket.qrPayload,
+                                    version: QrVersions.auto,
+                                    size: 210,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                const Icon(Icons.copy, color: Color(0xFFB0CADD), size: 16),
+                                const SizedBox(height: 16),
+                                GestureDetector(
+                                  onTap: () => _copyToClipboard(ticket.ticketCode),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        ticket.ticketCode,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 2,
+                                          fontFamily: 'monospace',
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Icon(Icons.copy, color: Color(0xFFB0CADD), size: 16),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Xuất trình mã này cho nhân viên soát vé tại sự kiện',
+                                  style: TextStyle(
+                                    color: Color(0xFF22C55E),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
                               ],
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    ticket.isRefunded
+                                        ? 'Vé này đã được hoàn tiền thành công và không còn hiệu lực'
+                                        : ticket.isRefundPending
+                                            ? 'Vé đang tạm khóa trong thời gian xử lý yêu cầu hoàn tiền'
+                                            : ticket.isUsed
+                                                ? 'Vé đã được xác nhận check-in tại cổng'
+                                                : 'Vé đã hết hạn hoặc không còn hợp lệ để check-in',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: ticket.isRefunded
+                                          ? const Color(0xFFC084FC)
+                                          : ticket.isRefundPending
+                                              ? const Color(0xFFFBBF24)
+                                              : ticket.isUsed
+                                                  ? const Color(0xFF38BDF8)
+                                                  : const Color(0xFF94A3B8),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    ticket.ticketCode,
+                                    style: const TextStyle(
+                                      color: Colors.white54,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 1.5,
+                                      fontFamily: 'monospace',
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            ticket.isUsed
-                                ? 'Vé đã được xác nhận check-in tại cổng'
-                                : 'Xuất trình mã này cho nhân viên soát vé tại sự kiện',
-                            style: TextStyle(
-                              color: ticket.isUsed ? const Color(0xFF06B6D4) : const Color(0xFF22C55E),
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                      ),
                     ),
 
                     // Detailed metadata section
@@ -1597,16 +1656,17 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                         children: [
                           const Divider(color: Colors.white12, height: 1),
                           const SizedBox(height: 16),
-                          _buildInfoTile('Thời gian diễn:', ticket.formattedSessionTime, Icons.access_time),
-                          _buildInfoTile('Địa điểm:', ticket.venue?.summary ?? 'TP. Hồ Chí Minh', Icons.location_on),
-                          if (ticket.venue?.fullAddress.isNotEmpty == true)
-                            _buildInfoTile('Địa chỉ chi tiết:', ticket.venue!.fullAddress, Icons.map),
-                          _buildInfoTile('Chỗ ngồi / Khu:', ticket.seatName ?? 'Khu vực tự do (GA)', Icons.event_seat),
-                          _buildInfoTile('Người tham dự:', ticket.attendeeName ?? 'Khách hàng', Icons.person),
+                          _buildInfoTile('Họ tên:', ticket.attendeeName ?? 'Khách hàng', Icons.person),
                           if (ticket.attendeeEmail != null && ticket.attendeeEmail!.isNotEmpty)
                             _buildInfoTile('Email:', ticket.attendeeEmail!, Icons.email),
                           if (ticket.attendeePhone != null && ticket.attendeePhone!.isNotEmpty)
                             _buildInfoTile('Số điện thoại:', ticket.attendeePhone!, Icons.phone),
+                          _buildInfoTile('Loại vé:', ticket.ticketType ?? 'Vé tham dự', Icons.confirmation_number),
+                          _buildInfoTile('Ghế ngồi:', ticket.seatName ?? 'Khu vực tự do (GA)', Icons.event_seat),
+                          _buildInfoTile('Thời gian:', ticket.formattedSessionTime, Icons.access_time),
+                          if (ticket.isSessionPostponed)
+                            _buildInfoTile('Trạng thái phiên:', 'Đã dời lịch', Icons.event_repeat),
+                          _buildInfoTile('Địa điểm:', ticket.venue?.summary ?? 'TP. Hồ Chí Minh', Icons.location_on),
                           if (ticket.orderCode != null && ticket.orderCode!.isNotEmpty)
                             _buildInfoTile('Mã đơn hàng:', ticket.orderCode!, Icons.receipt_long),
                           if (ticket.checkInTime != null)
@@ -1620,8 +1680,14 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
               ),
             ),
 
+            // Reschedule notification & customer choice (synced with Web: shown when PENDING or EXPIRED)
+            if (ticket.shouldShowRescheduleNotice) ...[
+              const SizedBox(height: 16),
+              _buildRescheduleNoticeCard(ticket),
+            ],
+
             // Action Buttons (aligned with Web TicketDetailPage)
-            if (ticket.isUsed) ...[
+            if (ticket.canReviewEvent) ...[
               const SizedBox(height: 16),
               ElevatedButton.icon(
                 onPressed: () {
@@ -1687,7 +1753,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
               ),
             ],
 
-            if (ticket.canCancelFreeTicket) ...[
+            if (!ticket.isReschedulePending && ticket.canCancelFreeTicket) ...[
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: () => _showCancelFreeTicketModal(ticket),
@@ -1699,7 +1765,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
               ),
-            ] else if (ticket.canRequestRefund) ...[
+            ] else if (!ticket.isReschedulePending && ticket.canRequestRefund) ...[
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: () => _showRefundModal(ticket),
@@ -1711,7 +1777,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
               ),
-            ] else if (ticket.isFreeOrDiscounted && ticket.isValid && !ticket.isUsed && !ticket.isMoreThan2HoursBeforeSession) ...[
+            ] else if (!ticket.isReschedulePending && ticket.isFreeOrDiscounted && ticket.isValid && !ticket.isUsed && !ticket.isMoreThan2HoursBeforeSession) ...[
               const SizedBox(height: 16),
               Container(
                 width: double.infinity,
@@ -1727,7 +1793,7 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
                   style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                 ),
               ),
-            ] else if (!ticket.isZeroAmountOrFree && ticket.isOrderPaid && ticket.isValid && !ticket.isUsed && !ticket.isRefundAllowedByPolicy) ...[
+            ] else if (!ticket.isReschedulePending && !ticket.isZeroAmountOrFree && ticket.isOrderPaid && ticket.isValid && !ticket.isUsed && !ticket.isRefundAllowedByPolicy) ...[
               const SizedBox(height: 16),
               Container(
                 width: double.infinity,
@@ -1751,6 +1817,240 @@ class _TicketDetailPageState extends State<TicketDetailPage> {
       ),
     ),
   );
+  }
+
+  String _formatRescheduleTime(dynamic raw) {
+    final text = raw?.toString() ?? '';
+    if (text.isEmpty) return 'Chưa cập nhật';
+    final parsed = DateTime.tryParse(text);
+    if (parsed == null) return text;
+    return DateFormat('HH:mm • dd/MM/yyyy').format(parsed.toLocal());
+  }
+
+  Widget _buildRescheduleNoticeCard(TicketModel ticket) {
+    final resp = ticket.rescheduleResponse!;
+    final status = ticket.rescheduleResponseStatus.isNotEmpty ? ticket.rescheduleResponseStatus : 'PENDING';
+    final isPending = status == 'PENDING';
+    final isExpired = status == 'EXPIRED';
+    final responseId = resp['id']?.toString() ?? '';
+    final deadlineRaw = resp['response_deadline'] ?? resp['response_deadline_at'];
+    final oldVenueName = resp['old_venue_name']?.toString() ?? '';
+    final newVenueName = resp['new_venue_name']?.toString() ?? '';
+    final effectiveNewVenue = newVenueName.isNotEmpty ? newVenueName : oldVenueName;
+    final seatChangeRequired = resp['seat_change_required'] == true;
+
+    final statusLabel = isPending
+        ? 'Chờ bạn lựa chọn'
+        : (isExpired
+            ? 'Quá hạn phản hồi · Đã bảo lưu vé'
+            : (status == 'ACCEPTED' ? 'Đã đồng ý lịch mới' : 'Đã yêu cầu hoàn tiền'));
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F1C38),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFC99A47).withValues(alpha: 0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 1),
+                child: Icon(Icons.event_repeat, color: Color(0xFFE6C17A), size: 20),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Thông báo dời lịch phiên sự kiện',
+                  style: TextStyle(color: Color(0xFFE6C17A), fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          if (isPending && deadlineRaw != null && deadlineRaw.toString().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.access_time, color: Color(0xFFFDE68A), size: 14),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Hạn phản hồi: ${_formatRescheduleTime(deadlineRaw)}',
+                      style: const TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (isExpired) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.25)),
+              ),
+              child: const Text(
+                'Thời hạn lựa chọn phương án đã kết thúc. Theo chính sách EventHub, vé và vị trí ghế (nếu có) vẫn được giữ nguyên hiệu lực cho lịch tổ chức mới.',
+                style: TextStyle(color: Color(0xFFA7F3D0), fontSize: 11.5, height: 1.4),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          // Old Schedule Box
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.25),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Lịch cũ', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                const SizedBox(height: 3),
+                Text(
+                  _formatRescheduleTime(resp['old_start_time']),
+                  style: const TextStyle(
+                    color: Color(0xFFCBD5E1),
+                    fontSize: 12.5,
+                    decoration: TextDecoration.lineThrough,
+                  ),
+                ),
+                if (oldVenueName.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(oldVenueName, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11.5)),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          // New Schedule Box
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF10B981).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.28)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Lịch mới',
+                  style: TextStyle(color: Color(0xFF6EE7B7), fontSize: 11, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _formatRescheduleTime(resp['new_start_time']),
+                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+                if (effectiveNewVenue.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(effectiveNewVenue, style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 11.5)),
+                ],
+              ],
+            ),
+          ),
+          if (isPending && seatChangeRequired) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF59E0B).withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.28)),
+              ),
+              child: Text(
+                resp['seat_change_reason']?.toString() ??
+                    'Địa điểm / sơ đồ ghế có thay đổi. Khi xác nhận giữ vé, bạn có thể chọn lại ghế tương đương.',
+                style: const TextStyle(color: Color(0xFFFDE68A), fontSize: 11.5, height: 1.35),
+              ),
+            ),
+          ],
+          if (isPending && responseId.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => showRescheduleRefundSheet(
+                      context,
+                      ticket: ticket,
+                      onSuccess: _loadTicket,
+                    ),
+                    icon: const Icon(Icons.replay, color: Color(0xFFE6C17A), size: 15),
+                    label: const Text(
+                      'Yêu cầu hoàn tiền',
+                      style: TextStyle(color: Color(0xFFE6C17A), fontWeight: FontWeight.bold, fontSize: 11.5),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: const Color(0xFFC99A47).withValues(alpha: 0.5)),
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => showAcceptRescheduleSheet(
+                      context,
+                      ticket: ticket,
+                      onSuccess: _loadTicket,
+                    ),
+                    icon: const Icon(Icons.check_circle_outline, color: Color(0xFF070D1E), size: 15),
+                    label: const Text(
+                      'Đồng ý giữ vé theo lịch mới',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Color(0xFF070D1E), fontWeight: FontWeight.bold, fontSize: 11.5),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFE6C17A),
+                      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _buildInfoTile(String label, String value, IconData icon) {

@@ -184,6 +184,12 @@ class StaffService {
     if (lower.contains('cancelled') || lower.contains('đã hủy') || lower.contains('refunded')) {
       return 'Vé này đã bị hủy hoặc hoàn tiền.';
     }
+    if (lower.contains('reschedule') || lower.contains('dời lịch') || lower.contains('xác nhận lịch mới')) {
+      return 'Phiên sự kiện đã dời lịch; vé chưa xác nhận đồng ý lịch mới nên chưa thể check-in.';
+    }
+    if (lower.contains('chưa mở') || lower.contains('not open yet') || lower.contains('checkin_not_open')) {
+      return str;
+    }
 
     // Strip any residual json braces
     final clean = str.replaceAll(RegExp(r'\{.*?\}'), '').trim();
