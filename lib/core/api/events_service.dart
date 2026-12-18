@@ -165,4 +165,17 @@ class EventsService {
     final response = await ApiClient().post('/events/availability/release', payload);
     return response;
   }
+
+  Future<Map<String, dynamic>> getActiveHold(String eventId) async {
+    final response = await ApiClient().get('/events/$eventId/active-hold');
+    if (response['success'] == true && response['data'] is Map) {
+      return Map<String, dynamic>.from(response['data'] as Map);
+    }
+    return {};
+  }
+
+  Future<Map<String, dynamic>> cancelActiveHold(String eventId) async {
+    final response = await ApiClient().post('/events/$eventId/hold/cancel', {});
+    return response;
+  }
 }

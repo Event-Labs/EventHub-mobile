@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/api/auth_service.dart';
+import '../../../../core/api/active_hold_store.dart';
 import '../../../../core/api/events_service.dart';
 import '../../../../core/api/orders_service.dart';
 import '../../../../core/models/event_model.dart';
@@ -25,6 +26,7 @@ class TicketBookingPage extends StatefulWidget {
   final String? initialBuyerEmail;
   final String? initialBuyerPhone;
   final String? bookingToken;
+  final bool resumeActiveHold;
 
   const TicketBookingPage({
     super.key,
@@ -36,6 +38,7 @@ class TicketBookingPage extends StatefulWidget {
     this.initialBuyerEmail,
     this.initialBuyerPhone,
     this.bookingToken,
+    this.resumeActiveHold = false,
   });
 
   @override
@@ -106,6 +109,27 @@ class SessionSeatItem {
   }
 
   bool get isAvailable => !isDisabled && status == 'AVAILABLE';
+
+  SessionSeatItem copyWith({
+    String? status,
+    bool? isDisabled,
+  }) {
+    return SessionSeatItem(
+      sessionSeatId: sessionSeatId,
+      seatId: seatId,
+      rowLabel: rowLabel,
+      seatNumber: seatNumber,
+      label: label,
+      xPosition: xPosition,
+      yPosition: yPosition,
+      isDisabled: isDisabled ?? this.isDisabled,
+      status: status ?? this.status,
+      ticketTypeIds: ticketTypeIds,
+      zoneId: zoneId,
+      zoneName: zoneName,
+      zoneColor: zoneColor,
+    );
+  }
 }
 
 class _AttendeeSlotData {
@@ -183,6 +207,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
   String? _bookingToken;
   bool _allowInitialPreselection = true;
   bool _didSkipStep2 = false;
+  bool _hasActiveServerHold = false;
 
   bool get _collectAttendees => widget.event.requireAttendeeInfo;
 
@@ -381,10 +406,87 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
       final data = await EventsService().getSessionSeats(sessionId);
       if (!mounted) return;
       final rawSeats = (data['seats'] as List?) ?? [];
-      final List<SessionSeatItem> seats = rawSeats
+      List<SessionSeatItem> seats = rawSeats
           .map((s) => SessionSeatItem.fromJson(s as Map<String, dynamic>))
           .toList();
 
+      final restoredSeatIds = <String>{};
+      final restoredSeats = <SessionSeatItem>[];
+      DateTime? restoredExpiresAt;
+      int? restoredRemainingSeconds;
+      bool shouldResumeToStep2 = false;
+
+      // Sync with user's active hold on server (like Web BookingSeatsPage syncHoldWithServer)
+      if (seats.isNotEmpty) {
+        try {
+          final activeHold = await EventsService().getActiveHold(widget.event.id);
+          if (activeHold['hasActiveHold'] == true && activeHold['hold'] is Map) {
+            final hold = activeHold['hold'] as Map;
+            final remaining = (hold['remainingSeconds'] as num?)?.toInt() ?? 0;
+            if (hold['orderId'] == null && remaining > 0) {
+              final heldIds = <String>{};
+              if (hold['selectedSeatIds'] is List) {
+                for (final id in (hold['selectedSeatIds'] as List)) {
+                  if (id != null && id.toString().isNotEmpty) {
+                    heldIds.add(id.toString());
+                  }
+                }
+              }
+              if (hold['items'] is List) {
+                for (final item in (hold['items'] as List)) {
+                  if (item is Map && item['sessionSeatIds'] is List) {
+                    for (final id in (item['sessionSeatIds'] as List)) {
+                      if (id != null && id.toString().isNotEmpty) {
+                        heldIds.add(id.toString());
+                      }
+                    }
+                  }
+                }
+              }
+
+              final matchingIds = seats
+                  .where((s) => heldIds.contains(s.sessionSeatId))
+                  .map((s) => s.sessionSeatId)
+                  .toList();
+
+              if (matchingIds.isNotEmpty) {
+                if (widget.resumeActiveHold && _currentStep == 1) {
+                  // Resume in-progress booking directly (keep server hold active)
+                  shouldResumeToStep2 = true;
+                  restoredRemainingSeconds = remaining;
+                  if (hold['expiresAt'] != null) {
+                    restoredExpiresAt = DateTime.tryParse(hold['expiresAt'].toString())?.toLocal();
+                  }
+                  restoredExpiresAt ??= DateTime.now().add(Duration(seconds: remaining));
+                } else {
+                  // Normal entry to Step 1: release stale hold so user can freely edit seats
+                  try {
+                    await EventsService().releaseSeatHolds({
+                      'event_id': widget.event.id,
+                      'session_seat_ids': matchingIds,
+                    });
+                  } catch (_) {}
+
+                  seats = seats
+                      .map((s) => matchingIds.contains(s.sessionSeatId)
+                          ? s.copyWith(status: 'AVAILABLE')
+                          : s)
+                      .toList();
+                }
+
+                for (final s in seats) {
+                  if (matchingIds.contains(s.sessionSeatId) && restoredSeatIds.length < 10) {
+                    restoredSeatIds.add(s.sessionSeatId);
+                    restoredSeats.add(s);
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (!mounted) return;
       setState(() {
         _isLoadingSeats = false;
         _seatMapData = data['seat_map'] as Map<String, dynamic>?;
@@ -394,10 +496,63 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
         _lastFitMatrix = null;
         if (_hasSeatMap) {
           _ticketQuantities.clear();
+          _selectedSeatIds
+            ..clear()
+            ..addAll(restoredSeatIds);
+          _selectedSeats
+            ..clear()
+            ..addAll(restoredSeats);
         } else {
           _initTicketQuantities();
         }
       });
+
+      if (shouldResumeToStep2 && restoredSeats.isNotEmpty) {
+        _hasActiveServerHold = true;
+        _holdExpiresAt = restoredExpiresAt;
+        _countdownSeconds = restoredRemainingSeconds ?? 900;
+        if (restoredExpiresAt != null) {
+          ActiveHoldStore.instance.setHold(ActiveHoldDraft(
+            eventId: widget.event.id,
+            eventTitle: widget.event.title,
+            sessionId: _selectedSession?.id,
+            seatCount: restoredSeats.length,
+            expiresAt: restoredExpiresAt,
+            event: widget.event,
+          ));
+        }
+        if (_buyerNameController.text.trim().isEmpty ||
+            _buyerEmailController.text.trim().isEmpty ||
+            _buyerPhoneController.text.trim().isEmpty) {
+          await _fetchUserProfile();
+          if (!mounted) return;
+        }
+        _syncAttendeeSlots();
+        _startCountdown();
+
+        final buyerName = _buyerNameController.text.trim();
+        final buyerEmail = _buyerEmailController.text.trim();
+        final buyerPhone = _buyerPhoneController.text.trim();
+        final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+        final phoneRegex = RegExp(r'^(0|\+84)(3|5|7|8|9)[0-9]{8}$');
+        final isBuyerComplete = buyerName.isNotEmpty &&
+            emailRegex.hasMatch(buyerEmail) &&
+            buyerPhone.isNotEmpty &&
+            phoneRegex.hasMatch(buyerPhone);
+
+        if (!_collectAttendees && isBuyerComplete) {
+          _recalculatePromoDiscount();
+          setState(() {
+            _didSkipStep2 = true;
+            _currentStep = 3;
+          });
+        } else {
+          setState(() {
+            _didSkipStep2 = false;
+            _currentStep = 2;
+          });
+        }
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -602,6 +757,24 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
       slot.dispose();
     }
     super.dispose();
+  }
+
+  List<TicketTypeModel> _deduplicateTicketTypesForDisplay(List<TicketTypeModel> types) {
+    final Map<String, TicketTypeModel> unique = {};
+    for (final t in types) {
+      final key = '${t.name.trim().toLowerCase()}|${t.price.round()}';
+      final existing = unique[key];
+      if (existing == null) {
+        unique[key] = t;
+      } else if (_sessionSeats.isNotEmpty) {
+        final existingMatchesSeat = _sessionSeats.any((s) => s.ticketTypeIds.contains(existing.id));
+        final currentMatchesSeat = _sessionSeats.any((s) => s.ticketTypeIds.contains(t.id));
+        if (!existingMatchesSeat && currentMatchesSeat) {
+          unique[key] = t;
+        }
+      }
+    }
+    return unique.values.toList();
   }
 
   List<TicketTypeModel> _getAvailableTicketTypes() {
@@ -826,6 +999,9 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           'items': _buildOrderItems().map((i) => i.toJson()).toList(),
         };
         final res = await EventsService().holdSeats(payload, bookingToken: _bookingToken);
+        if (res['success'] == true) {
+          _hasActiveServerHold = true;
+        }
         if (res['data']?['hold_expires_at'] != null) {
           final parsed = DateTime.tryParse(res['data']['hold_expires_at'].toString())?.toLocal();
           if (parsed != null) {
@@ -833,6 +1009,16 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
             final diff = parsed.difference(DateTime.now()).inSeconds;
             if (diff > 0) _countdownSeconds = diff;
           }
+        }
+        if (_hasActiveServerHold) {
+          ActiveHoldStore.instance.setHold(ActiveHoldDraft(
+            eventId: widget.event.id,
+            eventTitle: widget.event.title,
+            sessionId: _selectedSession?.id,
+            seatCount: _selectedSeatIds.length,
+            expiresAt: _holdExpiresAt ?? DateTime.now().add(Duration(seconds: _countdownSeconds > 0 ? _countdownSeconds : 900)),
+            event: widget.event,
+          ));
         }
       } catch (_) {}
     }
@@ -1159,6 +1345,9 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
             _finalPrice;
         final orderStatus = orderData['order']?['status']?.toString().toUpperCase() ?? '';
 
+        _hasActiveServerHold = false;
+        ActiveHoldStore.instance.clearHold(widget.event.id);
+
         // Nếu tổng miễn phí (0đ) hoặc đơn hàng đã xong: Đến thẳng trang thành công, KHÔNG gọi PayOS
         if (_finalPrice == 0 || orderTotal == 0 || orderStatus == 'PAID' || orderStatus == 'COMPLETED') {
           Navigator.pushReplacement(
@@ -1346,33 +1535,80 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     );
   }
 
+  Future<void> _releaseActiveServerHold() async {
+    if (!_hasActiveServerHold) return;
+    _hasActiveServerHold = false;
+    _holdExpiresAt = null;
+    _countdownTimer?.cancel();
+    ActiveHoldStore.instance.clearHold(widget.event.id);
+
+    final seatIds = _selectedSeatIds.toList();
+    if (mounted && seatIds.isNotEmpty) {
+      setState(() {
+        _sessionSeats = _sessionSeats
+            .map((s) => seatIds.contains(s.sessionSeatId) ? s.copyWith(status: 'AVAILABLE') : s)
+            .toList();
+      });
+    }
+
+    try {
+      if (seatIds.isNotEmpty) {
+        await EventsService().releaseSeatHolds({
+          'event_id': widget.event.id,
+          'session_seat_ids': seatIds,
+        });
+      } else {
+        await EventsService().cancelActiveHold(widget.event.id);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleBackNavigation() async {
+    if (_currentStep == 3) {
+      final targetStep = _didSkipStep2 ? 1 : 2;
+      if (targetStep == 1) {
+        await _releaseActiveServerHold();
+      }
+      if (!mounted) return;
+      setState(() {
+        _currentStep = targetStep;
+        _didSkipStep2 = false;
+      });
+    } else if (_currentStep == 2) {
+      await _releaseActiveServerHold();
+      if (!mounted) return;
+      setState(() {
+        _didSkipStep2 = false;
+        _currentStep = 1;
+      });
+    } else {
+      await _releaseActiveServerHold();
+      if (mounted) {
+        Navigator.pop(context);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AppBackground(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleBackNavigation();
+        }
+      },
+      child: AppBackground(
+        child: Scaffold(
           backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
-          onPressed: () {
-            if (_currentStep == 3) {
-              setState(() {
-                _currentStep = _didSkipStep2 ? 1 : 2;
-                _didSkipStep2 = false;
-              });
-            } else if (_currentStep == 2) {
-              setState(() {
-                _didSkipStep2 = false;
-                _currentStep = 1;
-              });
-            } else {
-              Navigator.pop(context);
-            }
-          },
-        ),
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 18),
+              onPressed: _handleBackNavigation,
+            ),
         title: Text(
           _currentStep == 1
               ? 'Chọn vé'
@@ -1386,6 +1622,14 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           ),
         ),
         centerTitle: true,
+        actions: [
+          if (_currentStep >= 2)
+            IconButton(
+              icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 22),
+              tooltip: 'Tạm thoát (giữ chỗ)',
+              onPressed: () => Navigator.pop(context),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -1416,6 +1660,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           _buildBottomBar(),
         ],
       ),
+    ),
     ),
   );
   }
@@ -1651,53 +1896,62 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
         ),
         const SizedBox(height: 10),
 
-        // Ticket type color pills
-        if (ticketTypes.isNotEmpty) ...[
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: ticketTypes.map((t) {
-                final matchingSeat = _sessionSeats.firstWhere(
-                  (s) =>
-                      s.ticketTypeIds.contains(t.id) ||
-                      (s.zoneName != null &&
-                          s.zoneName!.trim().toLowerCase() == t.name.trim().toLowerCase()),
-                  orElse: () => _sessionSeats.first,
-                );
-                final c = _getSeatColor(matchingSeat);
-                return Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF101932),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: c.withOpacity(0.5)),
-                  ),
+        // Ticket type color pills (deduplicated so each ticket type appears once)
+        Builder(
+          builder: (context) {
+            final displayTicketTypes = _deduplicateTicketTypesForDisplay(ticketTypes);
+            if (displayTicketTypes.isEmpty) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(color: c, shape: BoxShape.circle),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${t.name} (${t.formattedPrice})',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                    children: displayTicketTypes.map((t) {
+                      final matchingSeat = _sessionSeats.firstWhere(
+                        (s) =>
+                            s.ticketTypeIds.contains(t.id) ||
+                            (s.zoneName != null &&
+                                s.zoneName!.trim().toLowerCase() == t.name.trim().toLowerCase()),
+                        orElse: () => _sessionSeats.first,
+                      );
+                      final c = _getSeatColor(matchingSeat);
+                      return Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF101932),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: c.withOpacity(0.5)),
                         ),
-                      ),
-                    ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${t.name} (${t.formattedPrice})',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
                   ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 14),
-        ],
+                ),
+                const SizedBox(height: 14),
+              ],
+            );
+          },
+        ),
 
         // Canvas Viewport with Auto-Fit Overview
         LayoutBuilder(
@@ -2420,6 +2674,24 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Buyer Header (outside card, matching Attendee section)
+        const Row(
+          children: [
+            Icon(Icons.person_pin_rounded, color: Color(0xFFE6C17A), size: 20),
+            SizedBox(width: 8),
+            Text(
+              'Thông tin người mua vé',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Vé điện tử và thông tin xác nhận đơn hàng sẽ được gửi về email này.',
+          style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+
         // Buyer Card
         Container(
           padding: const EdgeInsets.all(16),
@@ -2431,23 +2703,6 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.person_pin_rounded, color: Color(0xFFE6C17A), size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'Thông tin người mua vé',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Vé điện tử và thông tin xác nhận đơn hàng sẽ được gửi về email này.',
-                style: TextStyle(color: Color(0xFF8B9CB5), fontSize: 12),
-              ),
-              const SizedBox(height: 16),
-
               // Full Name
               _buildInputField(
                 label: 'Họ và tên người mua *',
@@ -2485,7 +2740,7 @@ class _TicketBookingPageState extends State<TicketBookingPage> {
         if (_collectAttendees && _attendeeSlots.isNotEmpty) ...[
           const Row(
             children: [
-              Icon(Icons.groups_rounded, color: Color(0xFF06B6D4), size: 20),
+              Icon(Icons.groups_rounded, color: Color(0xFFE6C17A), size: 20),
               SizedBox(width: 8),
               Text(
                 'Thông tin người tham dự',
