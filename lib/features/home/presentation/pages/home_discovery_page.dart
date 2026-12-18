@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/api/auth_service.dart';
 import '../../../auth/presentation/pages/login_page.dart';
+import '../../../../core/api/active_hold_store.dart';
 import '../../../../core/api/events_service.dart';
 import '../../../../core/api/notifications_service.dart';
 import '../../../../core/models/event_model.dart';
@@ -11,6 +12,7 @@ import '../../../favorites/presentation/pages/favorite_events_page.dart';
 import '../../../notifications/presentation/pages/notifications_page.dart';
 import '../../../profile/presentation/pages/profile_page.dart';
 import '../../../tickets/presentation/pages/my_tickets_page.dart';
+import '../widgets/active_hold_floating_banner.dart';
 import '../widgets/event_card.dart';
 import 'event_detail_page.dart';
 import 'search_events_page.dart';
@@ -38,6 +40,7 @@ class _HomeDiscoveryPageState extends State<HomeDiscoveryPage> {
   void initState() {
     super.initState();
     _loadInitialData();
+    ActiveHoldStore.instance.init();
   }
 
   @override
@@ -131,14 +134,24 @@ class _HomeDiscoveryPageState extends State<HomeDiscoveryPage> {
     return AppBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: IndexedStack(
-          index: _currentBottomNavIndex,
+        body: Stack(
           children: [
-            _buildDiscoveryContent(),
-            const FavoriteEventsPage(),
-            const MyTicketsPage(),
-            const AiChatPage(),
-            const ProfilePage(),
+            IndexedStack(
+              index: _currentBottomNavIndex,
+              children: [
+                _buildDiscoveryContent(),
+                const FavoriteEventsPage(),
+                const MyTicketsPage(),
+                const AiChatPage(),
+                const ProfilePage(),
+              ],
+            ),
+            const Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: ActiveHoldFloatingBanner(),
+            ),
           ],
         ),
         bottomNavigationBar: _buildBottomNavBar(),

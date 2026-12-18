@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/api/active_hold_store.dart';
 import '../../../../core/api/auth_service.dart';
 import '../../../../core/api/events_service.dart';
 import '../../../../core/models/event_model.dart';
@@ -27,6 +29,11 @@ class _EventDetailPageState extends State<EventDetailPage> {
   String? _selectedSessionId;
   final Set<String> _expandedSessionIds = {};
   final GlobalKey _sessionsSectionKey = GlobalKey();
+  Map<String, dynamic>? _activeHold;
+  int _holdCountdownSeconds = 0;
+  Timer? _holdCountdownTimer;
+  bool _isCancellingHold = false;
+  bool _holdBannerDismissed = false;
 
   @override
   void initState() {
@@ -35,6 +42,13 @@ class _EventDetailPageState extends State<EventDetailPage> {
       _event = widget.event;
     }
     _loadDetail();
+    _checkActiveHold();
+  }
+
+  @override
+  void dispose() {
+    _holdCountdownTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadDetail() async {
@@ -48,7 +62,122 @@ class _EventDetailPageState extends State<EventDetailPage> {
         _event = detail;
         _isLoading = false;
       });
+      _checkActiveHold();
     }
+  }
+
+  Future<void> _checkActiveHold() async {
+    final id = _event?.id ?? widget.eventId ?? widget.event?.id;
+    if (id == null || AuthService().currentUser == null) return;
+    try {
+      final res = await EventsService().getActiveHold(id);
+      if (!mounted) return;
+      if (res['hasActiveHold'] == true && res['hold'] is Map) {
+        final hold = Map<String, dynamic>.from(res['hold'] as Map);
+        final remaining = (hold['remainingSeconds'] as num?)?.toInt() ?? 0;
+        if (hold['orderId'] == null && remaining > 0) {
+          _holdCountdownTimer?.cancel();
+          final expiresAt = hold['expiresAt'] != null
+              ? (DateTime.tryParse(hold['expiresAt'].toString())?.toLocal() ??
+                  DateTime.now().add(Duration(seconds: remaining)))
+              : DateTime.now().add(Duration(seconds: remaining));
+          ActiveHoldStore.instance.setHold(ActiveHoldDraft(
+            eventId: id,
+            eventTitle: _event?.title ?? widget.event?.title ?? 'Đơn đặt vé sự kiện',
+            sessionId: hold['eventSessionId']?.toString() ?? _selectedSessionId,
+            seatCount: _getHeldSeatCount(hold),
+            expiresAt: expiresAt,
+            event: _event ?? widget.event,
+          ));
+          setState(() {
+            _activeHold = hold;
+            _holdCountdownSeconds = remaining;
+            _holdBannerDismissed = false;
+            final holdSessionId = hold['eventSessionId']?.toString();
+            if (_selectedSessionId == null &&
+                holdSessionId != null &&
+                _event != null &&
+                _event!.sessions.any((s) => s.id == holdSessionId)) {
+              _selectedSessionId = holdSessionId;
+            }
+          });
+          _holdCountdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+            if (!mounted) {
+              timer.cancel();
+              return;
+            }
+            if (_holdCountdownSeconds <= 1) {
+              timer.cancel();
+              setState(() {
+                _activeHold = null;
+                _holdCountdownSeconds = 0;
+              });
+            } else {
+              setState(() => _holdCountdownSeconds--);
+            }
+          });
+          return;
+        }
+      }
+      _holdCountdownTimer?.cancel();
+      ActiveHoldStore.instance.clearHold(id);
+      if (mounted) {
+        setState(() {
+          _activeHold = null;
+          _holdCountdownSeconds = 0;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _cancelActiveHold() async {
+    final id = _event?.id ?? widget.eventId ?? widget.event?.id;
+    if (id == null || _isCancellingHold) return;
+    setState(() => _isCancellingHold = true);
+    try {
+      await EventsService().cancelActiveHold(id);
+      _holdCountdownTimer?.cancel();
+      await ActiveHoldStore.instance.clearHold(id);
+      if (mounted) {
+        setState(() {
+          _activeHold = null;
+          _holdCountdownSeconds = 0;
+          _isCancellingHold = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã hủy giữ chỗ thành công.'),
+            backgroundColor: Color(0xFF22C55E),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isCancellingHold = false);
+      }
+    }
+  }
+
+  String _formatHoldCountdown(int totalSeconds) {
+    final m = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  int _getHeldSeatCount(Map<String, dynamic> hold) {
+    if (hold['selectedSeatIds'] is List && (hold['selectedSeatIds'] as List).isNotEmpty) {
+      return (hold['selectedSeatIds'] as List).length;
+    }
+    if (hold['items'] is List) {
+      int total = 0;
+      for (final item in (hold['items'] as List)) {
+        if (item is Map) {
+          total += (item['quantity'] as num?)?.toInt() ?? 0;
+        }
+      }
+      if (total > 0) return total;
+    }
+    return 0;
   }
 
   Future<void> _handleToggleFavorite() async {
@@ -199,12 +328,16 @@ class _EventDetailPageState extends State<EventDetailPage> {
     }
 
     final user = AuthService().currentUser;
+    final hasMatchingHold = _activeHold != null &&
+        _holdCountdownSeconds > 0 &&
+        (_activeHold!['eventSessionId'] == null ||
+            _activeHold!['eventSessionId'].toString() == sessionId);
 
     if (event.isWaitingRoomEnabled) {
       final activeToken = await WaitingRoomService().getSavedBookingToken(event.id);
       if (activeToken != null && activeToken.isNotEmpty) {
         if (!mounted) return;
-        Navigator.push(
+        await Navigator.push(
           context,
           MaterialPageRoute(
             builder: (_) => TicketBookingPage(
@@ -214,14 +347,16 @@ class _EventDetailPageState extends State<EventDetailPage> {
               initialBuyerEmail: user?.email,
               initialBuyerPhone: user?.phone,
               bookingToken: activeToken,
+              resumeActiveHold: hasMatchingHold,
             ),
           ),
         );
+        _checkActiveHold();
         return;
       }
 
       if (!mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => WaitingRoomPage(
@@ -230,11 +365,12 @@ class _EventDetailPageState extends State<EventDetailPage> {
           ),
         ),
       );
+      _checkActiveHold();
       return;
     }
 
     if (!mounted) return;
-    Navigator.push(
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => TicketBookingPage(
@@ -243,9 +379,11 @@ class _EventDetailPageState extends State<EventDetailPage> {
           initialBuyerName: user?.fullName,
           initialBuyerEmail: user?.email,
           initialBuyerPhone: user?.phone,
+          resumeActiveHold: hasMatchingHold,
         ),
       ),
     );
+    _checkActiveHold();
   }
 
   @override
@@ -1070,82 +1208,211 @@ class _EventDetailPageState extends State<EventDetailPage> {
   // ==========================================
   Widget _buildBottomActionBar(EventModel event, EventSessionModel selectedSession, bool isExpired) {
     final needsSessionSelection = event.sessions.isNotEmpty && _selectedSessionId == null;
+    final hasActiveHold = _activeHold != null && _holdCountdownSeconds > 0;
+    final isHoldingThisSession = hasActiveHold &&
+        (_activeHold!['eventSessionId'] == null ||
+            _activeHold!['eventSessionId'].toString() == _selectedSessionId);
+    final heldCount = hasActiveHold ? _getHeldSeatCount(_activeHold!) : 0;
 
     return Positioned(
       bottom: 0,
       left: 0,
       right: 0,
-      child: Container(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 12,
-          bottom: MediaQuery.of(context).padding.bottom + 12,
-        ),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0C142A).withOpacity(0.96),
-          border: Border(top: BorderSide(color: Colors.white.withOpacity(0.08))),
-          boxShadow: [
-            BoxShadow(color: Colors.black.withOpacity(0.7), blurRadius: 24, offset: const Offset(0, -6)),
-          ],
-        ),
-        child: Row(
-          children: [
-            // Selected Session & Price Information
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _selectedSessionId != null && selectedSession.startTime != null
-                        ? 'Suất: ${_formatSessionTime(selectedSession.startTime, selectedSession.endTime)}'
-                        : 'Giá vé từ',
-                    style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 11),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasActiveHold && !_holdBannerDismissed)
+            Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A142B).withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFE6C17A).withValues(alpha: 0.45)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    event.formattedPrice,
-                    style: const TextStyle(
-                      color: Color(0xFFE6C17A),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                    ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE6C17A).withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.timer_outlined, color: Color(0xFFE6C17A), size: 16),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.35)),
+                              ),
+                              child: Text(
+                                heldCount > 0 ? 'Đang giữ $heldCount ghế' : 'Đang giữ chỗ',
+                                style: const TextStyle(
+                                  color: Color(0xFF6EE7B7),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _formatHoldCountdown(_holdCountdownSeconds),
+                              style: const TextStyle(
+                                color: Color(0xFFE6C17A),
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () => setState(() => _holdBannerDismissed = true),
+                        borderRadius: BorderRadius.circular(8),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.close, color: Colors.white54, size: 16),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _isCancellingHold ? null : _cancelActiveHold,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFE2E8F0),
+                          side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          _isCancellingHold ? 'Đang hủy...' : 'Hủy giữ chỗ',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton.icon(
+                        onPressed: isExpired ? null : () => _proceedToBooking(event),
+                        icon: const Icon(Icons.arrow_forward_rounded, size: 14, color: Color(0xFF070D1E)),
+                        label: const Text(
+                          'Tiếp tục đặt vé',
+                          style: TextStyle(
+                            color: Color(0xFF070D1E),
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFE6C17A),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 12),
-
-            // Book Button (Luxury gold gradient)
-            ElevatedButton(
-              onPressed: isExpired
-                  ? null
-                  : (needsSessionSelection ? _scrollToSessionsSection : () => _proceedToBooking(event)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE6C17A),
-                disabledBackgroundColor: const Color(0xFF1E2846),
-                padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-                elevation: isExpired ? 0 : 8,
-                shadowColor: const Color(0xFFC99A47).withOpacity(0.5),
-              ),
-              child: Text(
-                isExpired
-                    ? 'Đã kết thúc'
-                    : (needsSessionSelection ? 'Chọn suất diễn' : 'Đặt Vé Ngay'),
-                style: TextStyle(
-                  color: isExpired ? Colors.white38 : const Color(0xFF070D1E),
-                  fontSize: 15,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -0.2,
-                ),
-              ),
+          Container(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 12,
+              bottom: MediaQuery.of(context).padding.bottom + 12,
             ),
-          ],
-        ),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0C142A).withOpacity(0.96),
+              border: Border(top: BorderSide(color: Colors.white.withOpacity(0.08))),
+              boxShadow: [
+                BoxShadow(color: Colors.black.withOpacity(0.7), blurRadius: 24, offset: const Offset(0, -6)),
+              ],
+            ),
+            child: Row(
+              children: [
+                // Selected Session & Price Information
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _selectedSessionId != null && selectedSession.startTime != null
+                            ? 'Suất: ${_formatSessionTime(selectedSession.startTime, selectedSession.endTime)}'
+                            : 'Giá vé từ',
+                        style: const TextStyle(color: Color(0xFF8B9CB5), fontSize: 11),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        event.formattedPrice,
+                        style: const TextStyle(
+                          color: Color(0xFFE6C17A),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+
+                // Book Button (Luxury gold gradient)
+                ElevatedButton(
+                  onPressed: isExpired
+                      ? null
+                      : (needsSessionSelection ? _scrollToSessionsSection : () => _proceedToBooking(event)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFE6C17A),
+                    disabledBackgroundColor: const Color(0xFF1E2846),
+                    padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                    elevation: isExpired ? 0 : 8,
+                    shadowColor: const Color(0xFFC99A47).withOpacity(0.5),
+                  ),
+                  child: Text(
+                    isExpired
+                        ? 'Đã kết thúc'
+                        : (isHoldingThisSession
+                            ? 'Tiếp tục đặt vé'
+                            : (needsSessionSelection ? 'Chọn suất diễn' : 'Đặt Vé Ngay')),
+                    style: TextStyle(
+                      color: isExpired ? Colors.white38 : const Color(0xFF070D1E),
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
