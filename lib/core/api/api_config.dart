@@ -141,5 +141,6 @@ class ApiConfig {
   // AI Assistant
   static const String aiChat = '/ai-assistant/chat';
   static const String aiSessions = '/ai-assistant/sessions';
+  static const String aiSyncSessions = '/ai-assistant/sessions/sync';
   static String deleteAiSession(String sessionId) => '/ai-assistant/sessions/$sessionId';
 }
