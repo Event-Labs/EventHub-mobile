@@ -302,27 +302,31 @@ class ApiClient {
     String method,
     Uri uri,
     Map<String, String> headers,
-    Map<String, dynamic>? body,
-  ) {
+    Map<String, dynamic>? body, {
+    Duration? timeout,
+    http.Client? client,
+  }) {
+    final activeClient = client ?? _httpClient;
+    final activeTimeout = timeout ?? _timeout;
     switch (method) {
       case 'GET':
-        return _httpClient.get(uri, headers: headers).timeout(_timeout);
+        return activeClient.get(uri, headers: headers).timeout(activeTimeout);
       case 'POST':
-        return _httpClient
+        return activeClient
             .post(uri, headers: headers, body: jsonEncode(body ?? const {}))
-            .timeout(_timeout);
+            .timeout(activeTimeout);
       case 'PATCH':
-        return _httpClient
+        return activeClient
             .patch(uri, headers: headers, body: jsonEncode(body ?? const {}))
-            .timeout(_timeout);
+            .timeout(activeTimeout);
       case 'PUT':
-        return _httpClient
+        return activeClient
             .put(uri, headers: headers, body: jsonEncode(body ?? const {}))
-            .timeout(_timeout);
+            .timeout(activeTimeout);
       case 'DELETE':
-        return _httpClient
+        return activeClient
             .delete(uri, headers: headers, body: body != null ? jsonEncode(body) : null)
-            .timeout(_timeout);
+            .timeout(activeTimeout);
       default:
         throw ArgumentError('Unsupported HTTP method: $method');
     }
@@ -335,6 +339,8 @@ class ApiClient {
     Map<String, dynamic>? body,
     Map<String, String>? headers,
     bool retryOnUnauthorized = true,
+    Duration? timeout,
+    http.Client? client,
   }) async {
     final isAuthEndpoint = _isAuthNoRefreshPath(path);
     final normalizedPath = _normalizePath(path);
@@ -363,6 +369,8 @@ class ApiClient {
           extraHeaders: headers,
         ),
         body,
+        timeout: timeout,
+        client: client,
       );
 
       if (response.statusCode == 401 && retryOnUnauthorized && !isAuthEndpoint && hadAuthToken) {
@@ -377,6 +385,8 @@ class ApiClient {
               extraHeaders: headers,
             ),
             body,
+            timeout: timeout,
+            client: client,
           );
         } else if (_onAuthExpired != null) {
           clearSession();
@@ -392,7 +402,12 @@ class ApiClient {
       );
     } catch (e) {
       final isTimeout = e is TimeoutException;
+      final isClientClosed = e is http.ClientException &&
+          e.message.toLowerCase().contains('closed');
       debugPrint('[ApiClient] $method $path exception: $e');
+      if (isClientClosed) {
+        return {'success': false, 'cancelled': true, 'message': 'Yêu cầu đã bị hủy'};
+      }
       if (isTimeout) {
         return {'success': false, 'message': 'Kết nối máy chủ quá thời gian (Timeout)'};
       }
@@ -406,8 +421,14 @@ class ApiClient {
   Future<dynamic> get(String path, {Map<String, String>? queryParams, Map<String, String>? headers}) =>
       _sendRequest('GET', path, queryParams: queryParams, headers: headers);
 
-  Future<dynamic> post(String path, Map<String, dynamic> body, {Map<String, String>? headers}) =>
-      _sendRequest('POST', path, body: body, headers: headers);
+  Future<dynamic> post(
+    String path,
+    Map<String, dynamic> body, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    http.Client? client,
+  }) =>
+      _sendRequest('POST', path, body: body, headers: headers, timeout: timeout, client: client);
 
   Future<dynamic> patch(String path, Map<String, dynamic> body, {Map<String, String>? headers}) =>
       _sendRequest('PATCH', path, body: body, headers: headers);
